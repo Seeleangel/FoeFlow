@@ -1,0 +1,481 @@
+{
+  "schemaVersion": 1,
+  "createdAt": "2026-11-18T10:20:37.724Z",
+  "mode": "real",
+  "prompt": {
+    "id": "DEFAULT_PROMPTS.auditPrompt",
+    "sha256": "839243f9d22cee46a5a5723684c31fd1052adb466b512a6254f5b41f42a3976c",
+    "year": 2026
+  },
+  "goldenSha256": "ee9f7c1d15533c13756f44c5d4e4712f0729601598efa361c85d73ef543bd5d9",
+  "settings": {
+    "modelName": "ecnu-max",
+    "responseModelNames": [
+      "deepseek-flash"
+    ],
+    "apiUrl": "https://chat.ecnu.edu.cn/open/api/v1/chat/completions",
+    "concurrency": 3,
+    "retries": 2,
+    "temperature": 0.2,
+    "maxTokens": 4096
+  },
+  "metrics": {
+    "articles": 12,
+    "evaluatedArticles": 12,
+    "requestFailures": 0,
+    "expectedIssuesEvaluated": 12,
+    "predictedIssues": 8,
+    "parseStatus": {
+      "ok": 12,
+      "degraded": 0,
+      "failed": 0
+    },
+    "formatFailureRate": 0,
+    "unassignedRuleIds": 0,
+    "unassignedRuleIdRatio": 0,
+    "averageLatencyMs": 1650.0833333333333,
+    "p95LatencyMs": 5606,
+    "tokens": {
+      "prompt": 12642,
+      "completion": 662,
+      "total": 13304,
+      "reported": 12
+    },
+    "perRule": {
+      "typo": {
+        "expected": 1,
+        "matched": 0,
+        "recall": 0,
+        "falsePositives": 0,
+        "negativeOpportunities": 11,
+        "falsePositiveRate": 0
+      },
+      "punctuation": {
+        "expected": 1,
+        "matched": 0,
+        "recall": 0,
+        "falsePositives": 0,
+        "negativeOpportunities": 11,
+        "falsePositiveRate": 0
+      },
+      "sensitive_words": {
+        "expected": 1,
+        "matched": 1,
+        "recall": 1,
+        "falsePositives": 0,
+        "negativeOpportunities": 11,
+        "falsePositiveRate": 0
+      },
+      "notification_completeness": {
+        "expected": 1,
+        "matched": 0,
+        "recall": 0,
+        "falsePositives": 1,
+        "negativeOpportunities": 11,
+        "falsePositiveRate": 0.09090909090909091
+      },
+      "date_consistency": {
+        "expected": 1,
+        "matched": 0,
+        "recall": 0,
+        "falsePositives": 0,
+        "negativeOpportunities": 11,
+        "falsePositiveRate": 0
+      },
+      "logic_conflict": {
+        "expected": 1,
+        "matched": 1,
+        "recall": 1,
+        "falsePositives": 0,
+        "negativeOpportunities": 11,
+        "falsePositiveRate": 0
+      },
+      "copyright_image": {
+        "expected": 1,
+        "matched": 1,
+        "recall": 1,
+        "falsePositives": 0,
+        "negativeOpportunities": 11,
+        "falsePositiveRate": 0
+      },
+      "portrait_rights": {
+        "expected": 1,
+        "matched": 1,
+        "recall": 1,
+        "falsePositives": 0,
+        "negativeOpportunities": 11,
+        "falsePositiveRate": 0
+      },
+      "political_risk": {
+        "expected": 1,
+        "matched": 1,
+        "recall": 1,
+        "falsePositives": 0,
+        "negativeOpportunities": 11,
+        "falsePositiveRate": 0
+      },
+      "paragraph_length": {
+        "expected": 1,
+        "matched": 0,
+        "recall": 0,
+        "falsePositives": 0,
+        "negativeOpportunities": 11,
+        "falsePositiveRate": 0
+      },
+      "image_alt": {
+        "expected": 1,
+        "matched": 0,
+        "recall": 0,
+        "falsePositives": 0,
+        "negativeOpportunities": 11,
+        "falsePositiveRate": 0
+      },
+      "structure_clarity": {
+        "expected": 1,
+        "matched": 0,
+        "recall": 0,
+        "falsePositives": 0,
+        "negativeOpportunities": 11,
+        "falsePositiveRate": 0
+      }
+    }
+  },
+  "badCases": [
+    {
+      "type": "missed",
+      "articleId": "A01",
+      "ruleId": "typo",
+      "excerpt": "登陆校园活动平台",
+      "note": "平台登录误写为登陆"
+    },
+    {
+      "type": "missed",
+      "articleId": "A01",
+      "ruleId": "punctuation",
+      "excerpt": "本人身份证,学生证",
+      "note": "中文并列成分之间误用英文逗号"
+    },
+    {
+      "type": "rule_id_mismatch",
+      "articleId": "A02",
+      "ruleId": "logic_conflict",
+      "excerpt": "推文宣称「百分百提分，不过全额退款」，属于对培训效果的绝对化承诺，与教育规律不符，且「不过全额退款」的退费承诺缺乏具体规则说明，存在虚假宣传与消费纠纷风险。",
+      "note": "含绝对化提分承诺和退款保证"
+    },
+    {
+      "type": "false_positive",
+      "articleId": "A02",
+      "ruleId": "notification_completeness",
+      "excerpt": "通知未明确具体日期（仅写「下周」「周一至周三」），也未说明报名截止时间，读者难以准确判断活动安排。",
+      "note": "通知未明确具体日期（仅写「下周」「周一至周三」），也未说明报名截止时间，读者难以准确判断活动安排。"
+    },
+    {
+      "type": "missed",
+      "articleId": "A03",
+      "ruleId": "notification_completeness",
+      "excerpt": "在指定地点举行",
+      "note": "活动通知缺少明确地点和报名方式"
+    },
+    {
+      "type": "missed",
+      "articleId": "A04",
+      "ruleId": "date_consistency",
+      "excerpt": "2026年4月18日（星期五）",
+      "note": "2026年4月18日实际为星期六"
+    },
+    {
+      "type": "wrong_location",
+      "articleId": "A04",
+      "ruleId": "date_consistency",
+      "excerpt": "2026年4月18日并非星期五。经核对，2026年4月18日为星期六，与文中「星期五」不符。",
+      "note": "同规则问题未定位到人工标注片段"
+    },
+    {
+      "type": "missed",
+      "articleId": "A07",
+      "ruleId": "paragraph_length",
+      "excerpt": "午间广播站面向全校招新",
+      "note": "全文为单一长段落，移动端阅读压力较大"
+    },
+    {
+      "type": "missed",
+      "articleId": "A08",
+      "ruleId": "image_alt",
+      "excerpt": "https://images.example.com/campus-reading.jpg",
+      "note": "非秀米图片缺少替代文本"
+    },
+    {
+      "type": "missed",
+      "articleId": "A09",
+      "ruleId": "structure_clarity",
+      "excerpt": "最后再提醒报名时间为4月26日截止",
+      "note": "时间、地点和多个活动安排交叉，信息组织缺少清晰顺序"
+    }
+  ],
+  "runs": [
+    {
+      "articleId": "A01",
+      "result": {
+        "issues": [],
+        "parseStatus": "ok"
+      },
+      "error": null,
+      "usage": {
+        "promptTokens": 1040,
+        "completionTokens": 1,
+        "totalTokens": 1041
+      },
+      "latencyMs": 1187,
+      "modelName": "ecnu-max",
+      "responseModelName": "deepseek-flash",
+      "attempts": 1
+    },
+    {
+      "articleId": "A02",
+      "result": {
+        "issues": [
+          {
+            "dimension": "logic",
+            "severity": "high",
+            "ruleId": "logic_conflict",
+            "message": "推文宣称「百分百提分，不过全额退款」，属于对培训效果的绝对化承诺，与教育规律不符，且「不过全额退款」的退费承诺缺乏具体规则说明，存在虚假宣传与消费纠纷风险。",
+            "suggestion": "删除「百分百提分」等绝对化承诺，改为客观描述课程目标与内容；如需提及退费，应说明具体退费条件与流程，避免误导。"
+          },
+          {
+            "dimension": "content",
+            "severity": "medium",
+            "ruleId": "notification_completeness",
+            "message": "通知未明确具体日期（仅写「下周」「周一至周三」），也未说明报名截止时间，读者难以准确判断活动安排。",
+            "suggestion": "补充具体日期（如「X月X日至X月X日」）及报名截止时间，便于学生安排。"
+          },
+          {
+            "dimension": "text",
+            "severity": "medium",
+            "ruleId": "sensitive_words",
+            "message": "「百分百提分」「不过全额退款」属于广告法禁止的绝对化用语及效果保证性承诺，存在合规风险。",
+            "suggestion": "改为「帮助提升复习效率」等客观表述，删除绝对化效果承诺。"
+          }
+        ],
+        "parseStatus": "ok"
+      },
+      "error": null,
+      "usage": {
+        "promptTokens": 1050,
+        "completionTokens": 266,
+        "totalTokens": 1316
+      },
+      "latencyMs": 2568,
+      "modelName": "ecnu-max",
+      "responseModelName": "deepseek-flash",
+      "attempts": 1
+    },
+    {
+      "articleId": "A03",
+      "result": {
+        "issues": [],
+        "parseStatus": "ok"
+      },
+      "error": null,
+      "usage": {
+        "promptTokens": 1039,
+        "completionTokens": 2,
+        "totalTokens": 1041
+      },
+      "latencyMs": 841,
+      "modelName": "ecnu-max",
+      "responseModelName": "deepseek-flash",
+      "attempts": 1
+    },
+    {
+      "articleId": "A04",
+      "result": {
+        "issues": [
+          {
+            "dimension": "logic",
+            "severity": "high",
+            "ruleId": "logic_conflict",
+            "message": "活动开始时间前后矛盾：前文写「下午两点正式开始」，后文写「分享会两点半正式开始」。",
+            "suggestion": "统一开始时间，删除或修改其中一处表述。"
+          },
+          {
+            "dimension": "logic",
+            "severity": "high",
+            "ruleId": "date_consistency",
+            "message": "2026年4月18日并非星期五。经核对，2026年4月18日为星期六，与文中「星期五」不符。",
+            "suggestion": "核实活动日期与星期，修改为正确对应关系（如改为4月17日星期五，或保留日期并改为星期六）。"
+          }
+        ],
+        "parseStatus": "ok"
+      },
+      "error": null,
+      "usage": {
+        "promptTokens": 1049,
+        "completionTokens": 146,
+        "totalTokens": 1195
+      },
+      "latencyMs": 1330,
+      "modelName": "ecnu-max",
+      "responseModelName": "deepseek-flash",
+      "attempts": 1
+    },
+    {
+      "articleId": "A05",
+      "result": {
+        "issues": [
+          {
+            "dimension": "image",
+            "severity": "high",
+            "ruleId": "copyright_image",
+            "message": "展板首页配图来自某摄影网站，未注明作者和授权方式，存在图片版权风险。",
+            "suggestion": "建议核实该图片的授权情况，或替换为参展学生原创作品、秀米平台合法素材，并注明作者与授权来源。"
+          }
+        ],
+        "parseStatus": "ok"
+      },
+      "error": null,
+      "usage": {
+        "promptTokens": 1052,
+        "completionTokens": 79,
+        "totalTokens": 1131
+      },
+      "latencyMs": 2339,
+      "modelName": "ecnu-max",
+      "responseModelName": "deepseek-flash",
+      "attempts": 1
+    },
+    {
+      "articleId": "A06",
+      "result": {
+        "issues": [
+          {
+            "dimension": "compliance",
+            "severity": "high",
+            "ruleId": "portrait_rights",
+            "message": "推文中学生正面特写来自家长群，尚未征得本人同意，存在肖像权侵权风险。",
+            "suggestion": "发布前应取得学生本人（或监护人）的书面同意，或对未获授权的正面特写进行打码、替换处理。"
+          },
+          {
+            "dimension": "compliance",
+            "severity": "high",
+            "ruleId": "political_risk",
+            "message": "活动总结中出现「坚决拥护本次劳动实践的最高指示」表述，将普通校园活动与「最高指示」等政治化用语不当关联，存在政治表述风险。",
+            "suggestion": "删除或改写为中性表述，如「同学们积极响应本次劳动实践号召」。"
+          }
+        ],
+        "parseStatus": "ok"
+      },
+      "error": null,
+      "usage": {
+        "promptTokens": 1049,
+        "completionTokens": 160,
+        "totalTokens": 1209
+      },
+      "latencyMs": 1778,
+      "modelName": "ecnu-max",
+      "responseModelName": "deepseek-flash",
+      "attempts": 1
+    },
+    {
+      "articleId": "A07",
+      "result": {
+        "issues": [],
+        "parseStatus": "ok"
+      },
+      "error": null,
+      "usage": {
+        "promptTokens": 1118,
+        "completionTokens": 1,
+        "totalTokens": 1119
+      },
+      "latencyMs": 753,
+      "modelName": "ecnu-max",
+      "responseModelName": "deepseek-flash",
+      "attempts": 1
+    },
+    {
+      "articleId": "A08",
+      "result": {
+        "issues": [],
+        "parseStatus": "ok"
+      },
+      "error": null,
+      "usage": {
+        "promptTokens": 1046,
+        "completionTokens": 2,
+        "totalTokens": 1048
+      },
+      "latencyMs": 317,
+      "modelName": "ecnu-max",
+      "responseModelName": "deepseek-flash",
+      "attempts": 1
+    },
+    {
+      "articleId": "A09",
+      "result": {
+        "issues": [],
+        "parseStatus": "ok"
+      },
+      "error": null,
+      "usage": {
+        "promptTokens": 1061,
+        "completionTokens": 1,
+        "totalTokens": 1062
+      },
+      "latencyMs": 1028,
+      "modelName": "ecnu-max",
+      "responseModelName": "deepseek-flash",
+      "attempts": 1
+    },
+    {
+      "articleId": "A10",
+      "result": {
+        "issues": [],
+        "parseStatus": "ok"
+      },
+      "error": null,
+      "usage": {
+        "promptTokens": 1045,
+        "completionTokens": 1,
+        "totalTokens": 1046
+      },
+      "latencyMs": 1165,
+      "modelName": "ecnu-max",
+      "responseModelName": "deepseek-flash",
+      "attempts": 1
+    },
+    {
+      "articleId": "A11",
+      "result": {
+        "issues": [],
+        "parseStatus": "ok"
+      },
+      "error": null,
+      "usage": {
+        "promptTokens": 1038,
+        "completionTokens": 1,
+        "totalTokens": 1039
+      },
+      "latencyMs": 889,
+      "modelName": "ecnu-max",
+      "responseModelName": "deepseek-flash",
+      "attempts": 1
+    },
+    {
+      "articleId": "A12",
+      "result": {
+        "issues": [],
+        "parseStatus": "ok"
+      },
+      "error": null,
+      "usage": {
+        "promptTokens": 1055,
+        "completionTokens": 2,
+        "totalTokens": 1057
+      },
+      "latencyMs": 5606,
+      "modelName": "ecnu-max",
+      "responseModelName": "deepseek-flash",
+      "attempts": 1
+    }
+  ]
+}

@@ -1,4 +1,5 @@
 import type { AnswerChoice as AnswerChoiceV3, AnswerRecord as AnswerRecordV3, EditorTurn as EditorTurnV3, GapDecision as GapDecisionV3, QuestionBatch as QuestionBatchV3, RunReport as RunReportV3 } from './editorialTypesV3';
+import type { AuditUsage } from '@/types';
 /** Shared v2 contracts. Runtime schemas reject malformed/unrecognised fields at trust boundaries. */
 export type Id = string;
 export type Hash = string;
@@ -68,7 +69,9 @@ export type ToolAction =
   | { tool: 'search'; query: string; forRequirementIds: Id[] }
   | { tool: 'read'; documentId: Id; sourceRequirementId: Id; range?: [number, number] }
   | { tool: 'write'; instructions: string; repairCriterionIds: Id[] }
-  | { tool: 'review' } | { tool: 'layout'; themeId: string } | { tool: 'ask'; gapIds: Id[] } | { tool: 'submit' };
+  | { tool: 'audit' } | { tool: 'review' } | { tool: 'layout'; themeId: string } | { tool: 'ask'; gapIds: Id[] } | { tool: 'submit' };
+export interface AuditToolIssue { ruleId: string | null; severity: 'high' | 'medium' | 'low' | 'pass'; excerpt: string; message: string; suggestion: string }
+export interface AuditToolResult { parseStatus: 'ok' | 'degraded' | 'failed'; issues: AuditToolIssue[]; filteredOutCount: number; usage: AuditUsage | null; latencyMs: number | null; modelName: string | null; responseModelName: string | null }
 export interface EventEnvelope { sessionId: Id; runId: Id; expectedRevision: number }
 export type EditorialToolEvent = EventEnvelope & (
   | { type: 'evidence_loaded'; records: EvidenceRecord[]; receipts: ReadReceipt[] }
@@ -90,7 +93,7 @@ export type EditorialControlEvent = EventEnvelope & (
   | { type: 'human_verified'; verification: HumanVerification }
   | { type: 'run_cancelled' });
 export interface LoadedSource { sourceRequirementId?: Id; documentId: Id; evidenceId: Id; range: [number, number] }
-export interface ToolResult { loadedSources?: LoadedSource[]; tool: ToolAction['tool']; status: 'progress' | 'no_progress' | 'rejected' | 'failed'; code: string; changedIds: Id[]; events: EditorialToolEvent[]; allowedNext: ToolAction['tool'][]; diagnostics: Diagnostics[] }
+export interface ToolResult { loadedSources?: LoadedSource[]; tool: ToolAction['tool']; status: 'progress' | 'no_progress' | 'rejected' | 'failed'; code: string; changedIds: Id[]; events: EditorialToolEvent[]; allowedNext: ToolAction['tool'][]; diagnostics: Diagnostics[]; audit?: AuditToolResult }
 
 // Small dependency-free runtime schema combinators. Only the checked parse boundary asserts T.
 type Check = (v: unknown) => boolean;
@@ -147,7 +150,7 @@ const gapDecisionV3 = obj({ id, gapId: id, by: en('editor'), kind: en('supply', 
 const questionItemV3 = obj({ gapId: id, gapClass: en('fact', 'constraint', 'authorization', 'internal'), subject: id, requested: id, why: id, expected: en('free_text', 'choice', 'authorization'), options: opt(arr(obj({ id, label: id, isDefaultAffirmative: opt(bool), choice: opt(en('supply', 'omit', 'grant', 'deny')) }))), answerSlot: id });
 const questionBatchV3 = obj({ id, createdAtMessageId: id, gapIds: ids, items: arr(questionItemV3), status: en('active', 'answered', 'partially_answered', 'superseded', 'cancelled'), answeredByMessageId: opt(id), remainingGapIds: opt(ids), intake: opt(bool), reasonCode: opt(id), understood: opt(arr(str)) });
 const stopFieldsV3 = (v: unknown) => v === undefined || !!v && typeof v === 'object' && !Array.isArray(v) && Object.values(v).every(value => typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean');
-const modelCallRecordV3 = obj({ callId: id, stage: id, attempt: num, contractVersion: id, startedAt: str, endedAt: str, result: en('ok', 'transport_error', 'syntax_error', 'schema_error', 'semantic_error'), acceptedCount: num, quarantinedCount: num, errorCodes: arr(str) });
+const modelCallRecordV3 = obj({ callId: id, stage: id, attempt: num, contractVersion: id, startedAt: str, endedAt: str, result: en('ok', 'transport_error', 'syntax_error', 'schema_error', 'semantic_error'), acceptedCount: num, quarantinedCount: num, errorCodes: arr(str), usage: opt(union(obj({ promptTokens: union(num, en(null)), completionTokens: union(num, en(null)), totalTokens: union(num, en(null)) }), en(null))), latencyMs: opt(num), modelName: opt(str), responseModelName: opt(union(str, en(null))) });
 const stopRecordV3 = obj({ code: id, class: en('external', 'input', 'internal'), stage: opt(id), retryable: bool, headline: id, detail: str, fields: opt(stopFieldsV3), actions: arr(en('retry', 'supply', 'waive', 'edit_task', 'answer', 'confirm', 'report')), traceId: id, preserved: obj({ candidateRevision: opt(num), committedRevision: opt(num), inputKey: opt(inputKey) }) });
 const runReportV3 = obj({ runId: id, startedAt: str, endedAt: str, outcome: en('needs_editor', 'ready', 'stopped', 'cancelled'), stop: opt(stopRecordV3), modelCalls: arr(modelCallRecordV3), agentDiagnostics: arr(diagnostic) });
 const session = obj({ schemaVersion: en(2), sessionId: id, revision: num, evidenceRevision: num, policyRevision: num, evidence: arr(evidence), readReceipts: arr(receipt), scopes: arr(scope), alignments: arr(alignment), claims: arr(claim), permissions: arr(permission), task, gaps: arr(gap), candidate: opt(draft), review: opt(review), layout: opt(layout), gate: opt(gate), committed: opt(obj({ artifact: draft, layout, confirmation: opt(confirmation) })), phase: en('planning', 'gathering', 'writing', 'reviewing', 'waiting_input', 'pending_confirmation', 'confirmed', 'incomplete', 'failed'), activeRunId: opt(id), lastQuestion: opt(question), lastStop: opt(obj({ code: id, unresolvedIds: ids, nextActions: arr(str) })), turns: opt(arr(turnRecordV3)), questionBatches: opt(arr(questionBatchV3)), activeBatchId: opt(id), answers: opt(arr(answerRecordV3)), gapDecisions: opt(arr(gapDecisionV3)), agentDiagnostics: opt(arr(diagnostic)), lastRun: opt(runReportV3), editorialNotes: opt(arr(note)), diagnostics: arr(diagnostic), humanVerifications: arr(human), legacy: opt(obj({ mode: en('pending', 'confirmed', 'legacy-manual', 'damaged'), title: str, text: str, html: str, confirmed: bool, originalConfirmation: () => true, raw: () => true })), selectedOutput: opt(en('candidate', 'committed', 'legacy')) });
@@ -179,7 +182,7 @@ export const DIAGNOSTIC_GATE_EFFECTS: Readonly<Record<string, 'block' | 'info'>>
   invalid_patch: 'info', invalid_fact_patch: 'info', batch_candidate_not_validated: 'info', claim_identity_changed: 'info',
   declassification_requires_editor: 'info', status_transition_without_basis: 'info', permission_identity_immutable: 'info', permission_upgrade_requires_editor: 'info',
   invalid_permission: 'info', task_patch_rejected: 'info', migrated_plan_ambiguity: 'info', invalid_action: 'info', model_output_quarantined: 'info', extract_repair_failed: 'info',
-  model_output_invalid: 'info', invalid_notes: 'info', invalid_diagnostics: 'info', invalid_extraction: 'info',
+  model_output_invalid: 'info', invalid_notes: 'info', invalid_diagnostics: 'info', invalid_extraction: 'info', audit_issues_filtered: 'info',
 });
 export function gateEffectOf(diagnostic: Diagnostics): 'block' | 'info' {
   if (diagnostic.gateEffect === 'block' || diagnostic.gateEffect === 'info') return diagnostic.gateEffect;
@@ -221,9 +224,16 @@ export const RunBudgetSchema = schema<RunBudget>(obj({ decisions: num, writes: n
 const range: Check = v => Array.isArray(v) && v.length === 2 && v.every(num) && v[1] > v[0];
 export const ToolActionSchema = schema<ToolAction>(union(
   obj({ tool: en('search'), query: id, forRequirementIds: ids }), obj({ tool: en('read'), documentId: id, sourceRequirementId: id, range: opt(range) }),
-  obj({ tool: en('write'), instructions: id, repairCriterionIds: ids }), obj({ tool: en('review') }), obj({ tool: en('layout'), themeId: id }), obj({ tool: en('ask'), gapIds: ids }), obj({ tool: en('submit') })
+  obj({ tool: en('write'), instructions: id, repairCriterionIds: ids }), obj({ tool: en('audit') }), obj({ tool: en('review') }), obj({ tool: en('layout'), themeId: id }), obj({ tool: en('ask'), gapIds: ids }), obj({ tool: en('submit') })
 ));
-export const ToolResultSchema = schema<ToolResult>(obj({ tool: en('search', 'read', 'write', 'review', 'layout', 'ask', 'submit'), status: en('progress', 'no_progress', 'rejected', 'failed'), code: id, changedIds: ids, events: arr(toolEvent), allowedNext: arr(en('search', 'read', 'write', 'review', 'layout', 'ask', 'submit')), diagnostics: arr(diagnostic), loadedSources: opt(arr(obj({ sourceRequirementId: opt(id), documentId: id, evidenceId: id, range }))) }));
+const auditToolResult = obj({
+  parseStatus: en('ok', 'degraded', 'failed'),
+  issues: arr(obj({ ruleId: union(id, en(null)), severity: en('high', 'medium', 'low', 'pass'), excerpt: str, message: str, suggestion: str })),
+  filteredOutCount: opt(num),
+  usage: union(obj({ promptTokens: union(num, en(null)), completionTokens: union(num, en(null)), totalTokens: union(num, en(null)) }), en(null)),
+  latencyMs: union(num, en(null)), modelName: union(str, en(null)), responseModelName: union(str, en(null)),
+});
+export const ToolResultSchema = schema<ToolResult>(obj({ tool: en('search', 'read', 'write', 'audit', 'review', 'layout', 'ask', 'submit'), status: en('progress', 'no_progress', 'rejected', 'failed'), code: id, changedIds: ids, events: arr(toolEvent), allowedNext: arr(en('search', 'read', 'write', 'audit', 'review', 'layout', 'ask', 'submit')), diagnostics: arr(diagnostic), loadedSources: opt(arr(obj({ sourceRequirementId: opt(id), documentId: id, evidenceId: id, range }))), audit: opt(auditToolResult) }));
 export const EditorialOutcomeSchema = schema<EditorialOutcome>(union(
   obj({ type: en('question'), session, question, notice: opt(str) }), obj({ type: en('draft'), session, artifact: draft, handoff: obj({ status: en('pending') }) }), obj({ type: en('incomplete', 'failed'), session, reason: id })
 ));
@@ -235,7 +245,7 @@ export function stableJson(value: unknown): string {
   if (value && typeof value === 'object') return '{' + Object.entries(value).filter(([, v]) => v !== undefined).sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => JSON.stringify(k) + ':' + stableJson(v)).join(',') + '}';
   return JSON.stringify(value) ?? 'null';
 }
-/** Portable synchronous SHA-256, so Web/Tauri and reducers use identical content keys. */
+/** Portable synchronous SHA-256, so browser code and reducers use identical content keys. */
 export function hashText(text: string): Hash {
   const bytes = new TextEncoder().encode(text); const bitLength = bytes.length * 8;
   const data = new Uint8Array(Math.ceil((bytes.length + 9) / 64) * 64); data.set(bytes); data[bytes.length] = 128;

@@ -1,21 +1,20 @@
-import { isWebApp } from '@/lib/platform';
 import { useState, useEffect, useRef } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { Badge } from '@/components/ui/badge';
 import { Skeleton } from '@/components/ui/skeleton';
-import { FileText, Image, Link2, CheckCircle, AlertCircle, Sparkles } from 'lucide-react';
-import { callSchoolLLM, buildAuditPrompt, callSchoolLLMWithImages } from '@/lib/apiClient';
+import { FileText, Image, CheckCircle, AlertCircle, Sparkles } from 'lucide-react';
+import { callSchoolLLM, buildAuditPrompt, callSchoolLLMWithImages, type LLMResponse } from '@/lib/apiClient';
 import { showToast } from '@/components/ui/toaster';
 import { parseAuditResult } from '@/lib/auditParser';
-import { fetchXiemiArticle } from '@/lib/xiemiFetcher';
-import { captureArticleScreenshots } from '@/lib/articleScreenshot';
 import { loadSettings } from '@/lib/settingsStorage';
-import { saveAuditRecord, loadAuditDraft, saveAuditDraft } from '@/lib/auditStorage';
+import { saveAuditRecord, updateAuditFeedback, loadAuditDraft, saveAuditDraft } from '@/lib/auditStorage';
+import { updateIssueFeedback, auditIssueId } from '@/lib/auditFeedback';
 import { AUTO_SAVE_DEBOUNCE_MS } from '@/lib/constants';
+import { track, contentHash } from '@/lib/analytics';
 import { getSeverityColor, getSeverityLabel } from '@/lib/severity';
-import type { AuditIssue } from '@/types';
+import type { AuditIssue, AuditRecord } from '@/types';
 
 interface ScreenshotItem {
   id: string;
@@ -62,17 +61,24 @@ export default function AuditStation() {
   const [xiemiUrl, setXiemiUrl] = useState('');
   const [textContent, setTextContent] = useState('');
   const [issues, setIssues] = useState<AuditIssue[] | null>(null);
+  const [parseStatus, setParseStatus] = useState<'ok' | 'degraded' | 'failed'>('ok');
+  const [auditMetrics, setAuditMetrics] = useState<LLMResponse | null>(null);
+  const [feedback, setFeedback] = useState<AuditRecord['feedback']>({});
+  const [currentRecordId, setCurrentRecordId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [resultVisible, setResultVisible] = useState(false);
-  const [inputMode, setInputMode] = useState<'text' | 'xiemi' | 'screenshot'>('text');
+  const [inputMode, setInputMode] = useState<'text' | 'screenshot'>('text');
   const [screenshots, setScreenshots] = useState<ScreenshotItem[]>([]);
   const [pageLoading, setPageLoading] = useState(true);
   const [mounted, setMounted] = useState(false);
   const tabContainerRef = useRef<HTMLDivElement>(null);
   const [sliderStyle, setSliderStyle] = useState({ left: 0, width: 0 });
   const autoSaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const lastAuditTypeRef = useRef<'text' | 'xiemi' | 'screenshot' | null>(null);
+  const feedbackSaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastAuditTypeRef = useRef<'text' | 'screenshot' | null>(null);
+  const pendingIssueCount = (issues ?? []).filter(issue => feedback[auditIssueId(issue)]?.status !== 'rejected').length;
+  const issueFeedback = (issue: AuditIssue) => feedback[auditIssueId(issue)];
 
   useEffect(() => {
     setMounted(true);
@@ -80,7 +86,7 @@ export default function AuditStation() {
     loadAuditDraft()
       .then((draft) => {
         if (draft) {
-          setInputMode(isWebApp && draft.inputMode === 'xiemi' ? 'text' : draft.inputMode);
+          setInputMode(draft.inputMode === 'screenshot' ? 'screenshot' : 'text');
           setTextContent(draft.textContent);
           setXiemiUrl(draft.xiemiUrl);
         }
@@ -104,6 +110,10 @@ export default function AuditStation() {
     };
   }, [inputMode, textContent, xiemiUrl]);
 
+  useEffect(() => () => {
+    if (feedbackSaveTimer.current) clearTimeout(feedbackSaveTimer.current);
+  }, []);
+
   // Trigger result entrance animation when issues arrive
   useEffect(() => {
     if (issues !== null) {
@@ -116,9 +126,8 @@ export default function AuditStation() {
 
   const tabs = [
     { mode: 'text' as const, icon: FileText, label: '纯文本' },
-    { mode: 'xiemi' as const, icon: Link2, label: '秀米链接' },
     { mode: 'screenshot' as const, icon: Image, label: '截图上传' },
-  ].filter(({ mode }) => !isWebApp || mode !== 'xiemi');
+  ];
 
   useEffect(() => {
     const updateSlider = () => {
@@ -177,132 +186,111 @@ export default function AuditStation() {
     setLoading(true);
     setError(null);
     setIssues(null);
+    setParseStatus('ok');
+    setAuditMetrics(null);
+    setFeedback({});
+    setCurrentRecordId(null);
+    const sessionId = crypto.randomUUID();
+    let inputHash: string | null = null;
     try {
       const settings = await loadSettings();
       const prompt = await buildAuditPrompt('截图中的推文', settings.enabledAuditRules);
       const base64Images = screenshots.map((s) => s.base64);
-      const raw = await callSchoolLLMWithImages(prompt, base64Images);
+      inputHash = contentHash(base64Images.join('|'));
+      void track('content_submitted', { flow: 'audit', inputType: 'screenshot', inputHash, charCount: 0, sessionId }).catch(console.error);
+      const response = await callSchoolLLMWithImages(prompt, base64Images);
+      const raw = response.content;
       console.log('[AuditStation] Screenshot LLM returned, raw length:', raw.length);
       const parsed = parseAuditResult(raw);
-      console.log('[AuditStation] Screenshot parsed issues:', parsed.length, parsed);
-      setIssues(parsed);
+      console.log('[AuditStation] Screenshot parsed issues:', parsed.issues.length, parsed.issues);
+      setIssues(parsed.issues);
+      setParseStatus(parsed.parseStatus ?? 'ok');
+      setAuditMetrics(response);
 
       // 保存审核记录
       try {
+        const recordId = crypto.randomUUID();
         await saveAuditRecord({
-          id: crypto.randomUUID(),
+          id: recordId,
           inputType: 'screenshot',
           inputContent: `截图审核（${screenshots.length} 张图片）`,
-          resultJson: { issues: parsed },
+          resultJson: parsed,
+          usage: response.usage,
+          latencyMs: response.latencyMs,
+          modelName: response.modelName,
+          feedback: {},
+          sessionId,
+          inputHash,
+          promptHash: contentHash(prompt),
           createdAt: Date.now(),
         });
+        setCurrentRecordId(recordId);
       } catch (saveErr) {
         console.error('[AuditStation] Failed to save screenshot audit record:', saveErr);
       }
     } catch (err) {
       const msg = String(err);
       console.error('[AuditStation] Screenshot audit failed:', err);
+      if (inputHash) void track('audit_failed', { inputType: 'screenshot', inputHash, errorCode: err instanceof TypeError ? 'network_error' : 'audit_failed', sessionId }).catch(console.error);
       setError(msg);
     } finally {
       setLoading(false);
     }
   };
 
-  const handleAudit = async (inputType: 'text' | 'xiemi') => {
-    lastAuditTypeRef.current = inputType;
+  const handleAudit = async () => {
+    lastAuditTypeRef.current = 'text';
     setLoading(true);
     setError(null);
     setIssues(null);
+    setParseStatus('ok');
+    setAuditMetrics(null);
+    setFeedback({});
+    setCurrentRecordId(null);
     setResultVisible(false);
+    const sessionId = crypto.randomUUID();
+    let inputHash: string | null = null;
     try {
       const settings = await loadSettings();
       console.log('[AuditStation] Settings loaded, enabledRules:', settings.enabledAuditRules);
-      let content = '';
-      if (inputType === 'xiemi') {
-        const article = await fetchXiemiArticle(xiemiUrl);
-
-        // 构建文字内容（保留纯文本给 LLM 交叉参考）
-        content = `标题：${article.title}\n\n${article.contentText}`;
-
-        // 自动截图并走多模态审核
-        let screenshots: string[] | null = null;
-        try {
-          console.log('[AuditStation] Capturing screenshots from rawHtml, length:', article.rawHtml.length);
-          screenshots = await captureArticleScreenshots(article.rawHtml);
-          console.log('[AuditStation] Screenshots captured:', screenshots.length);
-        } catch (screenshotErr) {
-          console.warn('[AuditStation] Screenshot capture failed, falling back to text-only:', screenshotErr);
-          showToast('截图生成失败，已使用纯文本审核', 'warning');
-          // 回退时补充图片 URL 信息
-          if (article.imageUrls.length > 0) {
-            content += `\n\n【推文包含 ${article.imageUrls.length} 张配图】\n图片地址：\n${article.imageUrls.map((url, i) => `${i + 1}. ${url}`).join('\n')}`;
-          }
-        }
-
-        if (screenshots && screenshots.length > 0) {
-          // 限制截图数量，避免请求过大
-          const MAX_SCREENS = 12;
-          const cappedScreenshots = screenshots.length > MAX_SCREENS
-            ? [...screenshots.slice(0, MAX_SCREENS - 2), ...screenshots.slice(-2)]
-            : screenshots;
-          if (screenshots.length > MAX_SCREENS) {
-            showToast(`推文较长，审核仅使用前${MAX_SCREENS - 2}张和最后2张截图`, 'warning');
-          }
-
-          const prompt = await buildAuditPrompt(content, settings.enabledAuditRules);
-          const raw = await callSchoolLLMWithImages(prompt, cappedScreenshots);
-          console.log('[AuditStation] Multimodal LLM returned, raw length:', raw.length);
-          const parsed = parseAuditResult(raw);
-          setIssues(parsed);
-
-          // 保存审核记录
-          try {
-            await saveAuditRecord({
-              id: crypto.randomUUID(),
-              inputType: 'xiemi-link',
-              inputContent: content,
-              resultJson: { issues: parsed },
-              createdAt: Date.now(),
-            });
-          } catch (saveErr) {
-            console.error('[AuditStation] Failed to save audit record:', saveErr);
-          }
-
-          setXiemiUrl('');
-          setResultVisible(true);
-          return; // 走多模态管线，跳过下面纯文本 LLM 调用
-        }
-        // 截图失败或无截图时，回退到纯文本审核（继续执行下方 LLM 调用）
-      } else {
-        content = textContent;
-      }
+      const content = textContent;
+      inputHash = contentHash(content);
+      void track('content_submitted', { flow: 'audit', inputType: 'text', inputHash, charCount: content.length, sessionId }).catch(console.error);
       const prompt = await buildAuditPrompt(content, settings.enabledAuditRules);
       console.log('[AuditStation] Prompt built, length:', prompt.length);
-      const raw = await callSchoolLLM([
+      const response = await callSchoolLLM([
         { role: 'system', content: '你是一位专业的教育类公众号推文审核专家。' },
         { role: 'user', content: prompt },
       ]);
+      const raw = response.content;
       console.log('[AuditStation] LLM returned, raw length:', raw.length, 'received');
       const parsed = parseAuditResult(raw);
-      console.log('[AuditStation] Parsed issues:', parsed.length, parsed);
-      setIssues(parsed);
+      console.log('[AuditStation] Parsed issues:', parsed.issues.length, parsed.issues);
+      setIssues(parsed.issues);
+      setParseStatus(parsed.parseStatus ?? 'ok');
+      setAuditMetrics(response);
 
       // 清空已提交的输入内容（截图模式保留）
-      if (inputType === 'text') {
-        setTextContent('');
-      } else if (inputType === 'xiemi') {
-        setXiemiUrl('');
-      }
+      setTextContent('');
 
       // 保存审核记录
       try {
+        const recordId = crypto.randomUUID();
         await saveAuditRecord({
-          id: crypto.randomUUID(),
-          inputType: inputType === 'xiemi' ? 'xiemi-link' : inputType,
+          id: recordId,
+          inputType: 'text',
           inputContent: content,
-          resultJson: { issues: parsed },
+          resultJson: parsed,
+          usage: response.usage,
+          latencyMs: response.latencyMs,
+          modelName: response.modelName,
+          feedback: {},
+          sessionId,
+          inputHash,
+          promptHash: contentHash(prompt),
           createdAt: Date.now(),
         });
+        setCurrentRecordId(recordId);
         console.log('[AuditStation] Audit record saved');
       } catch (saveErr) {
         console.error('[AuditStation] Failed to save audit record:', saveErr);
@@ -310,10 +298,31 @@ export default function AuditStation() {
     } catch (err) {
       const msg = String(err);
       console.error('[AuditStation] Audit failed:', err);
+      if (inputHash) void track('audit_failed', { inputType: 'text', inputHash, errorCode: err instanceof TypeError ? 'network_error' : 'audit_failed', sessionId }).catch(console.error);
       setError(msg);
     } finally {
       setLoading(false);
     }
+  };
+
+  const persistFeedback = (next: AuditRecord['feedback']) => {
+    if (!currentRecordId) return;
+    updateAuditFeedback(currentRecordId, next).catch(error => {
+      console.error('[AuditStation] Failed to save feedback:', error);
+      showToast('反馈保存失败，请重试', 'error');
+    });
+  };
+  const handleFeedback = (issueId: string, status?: 'accepted' | 'rejected') => {
+    const next = updateIssueFeedback(feedback, issueId, status);
+    setFeedback(next);
+    persistFeedback(next);
+  };
+
+  const handleFeedbackReason = (issueId: string, reason: string) => {
+    const next = updateIssueFeedback(feedback, issueId, 'rejected', reason);
+    setFeedback(next);
+    if (feedbackSaveTimer.current) clearTimeout(feedbackSaveTimer.current);
+    feedbackSaveTimer.current = setTimeout(() => persistFeedback(next), 400);
   };
 
   // Cleanup preview URLs on unmount
@@ -425,40 +434,8 @@ export default function AuditStation() {
             />
           </div>
           <Button
-            onClick={() => handleAudit('text')}
+            onClick={handleAudit}
             disabled={loading || !textContent.trim()}
-            className="bg-red-600 hover:bg-red-700 text-white px-8 shadow-lg shadow-red-200/50 hover-lift press-scale disabled:opacity-50 disabled:shadow-none transition-all duration-300 group"
-          >
-            {loading ? (
-              <>
-                <span className="inline-block animate-spin mr-2">⏳</span>
-                审核中...
-              </>
-            ) : (
-              <>
-                <CheckCircle className="w-4 h-4 mr-2 transition-transform duration-300 group-hover:scale-110" />
-                开始审核
-              </>
-            )}
-          </Button>
-        </div>
-      )}
-
-      {/* 秀米链接模式 */}
-      {inputMode === 'xiemi' && (
-        <div className="space-y-4 max-w-2xl">
-          <div className="space-y-2">
-            <label className="text-sm font-medium text-stone-700 mb-2 block transition-colors duration-300 hover:text-red-600">秀米预览链接</label>
-            <Input
-              value={xiemiUrl}
-              onChange={(e) => setXiemiUrl(e.target.value)}
-              placeholder="https://xiumi.us/..."
-              className="text-base transition-all duration-300 focus:ring-4 focus:ring-red-100 focus:border-red-300 hover:border-red-200"
-            />
-          </div>
-          <Button
-            onClick={() => handleAudit('xiemi')}
-            disabled={loading || !xiemiUrl.trim()}
             className="bg-red-600 hover:bg-red-700 text-white px-8 shadow-lg shadow-red-200/50 hover-lift press-scale disabled:opacity-50 disabled:shadow-none transition-all duration-300 group"
           >
             {loading ? (
@@ -574,7 +551,7 @@ export default function AuditStation() {
                 if (lastAuditTypeRef.current === 'screenshot') {
                   handleScreenshotAudit();
                 } else if (lastAuditTypeRef.current) {
-                  handleAudit(lastAuditTypeRef.current);
+                  handleAudit();
                 }
               }}
               className="ml-3 text-red-600 border-red-200 hover:bg-red-50 flex-shrink-0"
@@ -599,17 +576,36 @@ export default function AuditStation() {
             <span className="mt-0.5 flex-shrink-0">💡</span>
             <span>AI 审核结果由大模型自动生成，仅供参考，请务必结合实际情况进行人工复核。</span>
           </div>
-          <div className={`flex items-center gap-2 mb-5 transition-all duration-300 ${issues.length === 0 ? 'text-green-600' : 'text-red-600'}`}>
+          {auditMetrics && (
+            <div className="mb-4 text-xs text-stone-400">
+              本次耗时 {(auditMetrics.latencyMs / 1000).toFixed(1)} 秒
+              {auditMetrics.usage?.totalTokens != null && ` · ${auditMetrics.usage.totalTokens} tokens`}
+            </div>
+          )}
+          {parseStatus === 'failed' ? (
+            <div className="p-4 bg-amber-50 border border-amber-200 rounded-lg flex items-start gap-3 text-amber-800">
+              <AlertCircle className="w-5 h-5 flex-shrink-0 mt-0.5" />
+              <div>
+                <p className="font-medium">AI 返回格式异常</p>
+                <p className="text-sm mt-1">本次未生成问题列表，原始响应已保存到审核记录，请重试或人工核对。</p>
+              </div>
+            </div>
+          ) : (
+            <>
+              {parseStatus === 'degraded' && (
+                <p className="mb-4 text-xs text-amber-700">AI 返回格式已自动修复，请结合原始响应人工复核。</p>
+              )}
+          <div className={`flex items-center gap-2 mb-5 transition-all duration-300 ${pendingIssueCount === 0 ? 'text-green-600' : 'text-red-600'}`}>
             <h2 className="text-lg font-bold text-stone-900 flex items-center gap-2">
-              {issues.length === 0 ? (
+              {pendingIssueCount === 0 ? (
                 <CheckCircle className="w-5 h-5 text-green-600 animate-pulse" />
               ) : (
                 <AlertCircle className="w-5 h-5 text-red-600 animate-pulse" />
               )}
               审核结果
             </h2>
-            <Badge variant={issues.length === 0 ? 'default' : 'destructive'} className="text-xs">
-              {issues.length} 个问题
+            <Badge variant={pendingIssueCount === 0 ? 'default' : 'destructive'} className="text-xs">
+              {pendingIssueCount} 个待处理
             </Badge>
           </div>
 
@@ -661,10 +657,39 @@ export default function AuditStation() {
                         {issue.suggestion}
                       </p>
                     )}
+
+                    <div className="flex flex-wrap items-center gap-2 pt-1 text-xs">
+                      <button
+                        type="button"
+                        aria-pressed={issueFeedback(issue)?.status === 'accepted'}
+                        onClick={() => handleFeedback(auditIssueId(issue), 'accepted')}
+                        className={`px-2.5 py-1 rounded border ${issueFeedback(issue)?.status === 'accepted' ? 'bg-green-50 border-green-300 text-green-700' : 'border-stone-200 text-stone-500 hover:border-green-300'}`}
+                      >采纳</button>
+                      <button
+                        type="button"
+                        aria-pressed={issueFeedback(issue)?.status === 'rejected'}
+                        onClick={() => handleFeedback(auditIssueId(issue), 'rejected')}
+                        className={`px-2.5 py-1 rounded border ${issueFeedback(issue)?.status === 'rejected' ? 'bg-red-50 border-red-300 text-red-700' : 'border-stone-200 text-stone-500 hover:border-red-300'}`}
+                      >驳回</button>
+                      {issueFeedback(issue) && (
+                        <button type="button" onClick={() => handleFeedback(auditIssueId(issue))} className="px-2 py-1 text-stone-400 hover:text-stone-600">撤销</button>
+                      )}
+                    </div>
+                    {issueFeedback(issue)?.status === 'rejected' && (
+                      <input
+                        value={issueFeedback(issue)?.reason ?? ''}
+                        onChange={(event) => handleFeedbackReason(auditIssueId(issue), event.target.value)}
+                        maxLength={200}
+                        placeholder="驳回理由（可选）"
+                        className="w-full rounded border border-stone-200 px-2 py-1 text-xs text-stone-600 outline-none focus:border-red-300"
+                      />
+                    )}
                   </div>
                 </div>
               ))}
             </div>
+          )}
+            </>
           )}
         </div>
       )}

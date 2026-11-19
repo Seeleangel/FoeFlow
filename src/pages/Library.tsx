@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
-import { Book, History, Image, PenTool, Search } from 'lucide-react';
+import { Book, History, Image, PenTool, Search, Activity } from 'lucide-react';
 import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
 import ImageCompressorPanel from '@/components/ImageCompressorPanel';
 import ArticlesTab from '@/components/library/ArticlesTab';
 import DraftsTab from '@/components/library/DraftsTab';
 import AuditsTab from '@/components/library/AuditsTab';
+import AnalyticsPanel from '@/components/library/AnalyticsPanel';
 import { getAllUserArticles, saveUserArticle, deleteUserArticle } from '@/lib/libraryStorage';
 import { getAllDrafts, deleteDraft } from '@/lib/draftStorage';
 import { getAllAuditRecords, deleteAuditRecord } from '@/lib/auditStorage';
@@ -19,7 +20,7 @@ export default function Library({
   const [articles, setArticles] = useState<UserArticle[]>([]);
   const [drafts, setDrafts] = useState<GeneratedDraft[]>([]);
   const [audits, setAudits] = useState<AuditRecord[]>([]);
-  const [activeTab, setActiveTab] = useState<'articles' | 'drafts' | 'audits' | 'image-compress'>('articles');
+  const [activeTab, setActiveTab] = useState<'articles' | 'drafts' | 'audits' | 'image-compress' | 'analytics'>('articles');
   const [newTitle, setNewTitle] = useState('');
   const [newContent, setNewContent] = useState('');
   const [expandedId, setExpandedId] = useState<string | null>(null);
@@ -103,6 +104,7 @@ export default function Library({
     { key: 'articles' as const, icon: Book, label: '我的文章' },
     { key: 'drafts' as const, icon: PenTool, label: '草稿箱' },
     { key: 'audits' as const, icon: History, label: '审核历史' },
+    { key: 'analytics' as const, icon: Activity, label: '指标' },
         { key: 'image-compress' as const, icon: Image, label: '图片压缩' },
   ];
 
@@ -180,7 +182,7 @@ export default function Library({
       </div>
 
       {/* 搜索栏 — 图片压缩以外显示 */}
-      {activeTab !== 'image-compress' && (
+      {activeTab !== 'image-compress' && activeTab !== 'analytics' && (
         <div className="relative mb-4">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-stone-400" />
           <Input
@@ -260,6 +262,8 @@ export default function Library({
               onDelete={handleDeleteAudit}
             />
           )}
+
+          {activeTab === 'analytics' && <AnalyticsPanel />}
 
           {/* 图片压缩标签页 */}
           <div style={{ display: activeTab === 'image-compress' ? 'block' : 'none' }}>

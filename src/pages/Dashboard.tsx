@@ -1,31 +1,16 @@
-import { isWebApp } from '@/lib/platform';
-import { useEffect, useState, useCallback } from 'react';
-import { getUnreadEmails, saveEmails, getMaxUid, markEmailAsRead, deduplicateEmails } from '@/lib/emailStorage';
-import { fetchImapEmails } from '@/lib/imapClient';
-import { loadSettings } from '@/lib/settingsStorage';
+import { useEffect, useState } from 'react';
 import { useTypewriter } from '@/hooks/useTypewriter';
 import { getSceneByHour } from '@/components/dashboard/SceneDecor';
 import { SketchStar, SketchEllipse, SketchWiggle, SketchDots } from '@/components/dashboard/SketchElements';
 import { MagnifierIcon, QuillIcon, FolderIcon } from '@/components/dashboard/NavIcons';
-import Blackboard from '@/components/dashboard/Blackboard';
 
 interface DashboardProps {
   onNavigate: (page: 'audit' | 'generator' | 'library' | 'settings' | 'inbox') => void;
 }
 
-/* ── 邮件通知项 ── */
-interface EmailTodo {
-  id: string;
-  subject: string;
-  sender: string;
-  date: string;
-}
-
 /* ── 主页面 ── */
 export default function Dashboard({ onNavigate }: DashboardProps) {
   const [mounted, setMounted] = useState(false);
-  const [emails, setEmails] = useState<EmailTodo[]>([]);
-  const [loading, setLoading] = useState(true);
 
   const hour = new Date().getHours();
   const scene = getSceneByHour(hour);
@@ -45,82 +30,8 @@ export default function Dashboard({ onNavigate }: DashboardProps) {
     return () => clearTimeout(t);
   }, []);
 
-  const loadEmails = useCallback(async () => {
-    try {
-      await deduplicateEmails();
-      const unread = await getUnreadEmails();
-      setEmails(
-        unread.map((e) => ({
-          id: e.id,
-          subject: e.subject,
-          sender: e.sender,
-          date: e.date,
-        }))
-      );
-    } catch {
-      setEmails([]);
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    if (!isWebApp) loadEmails();
-  }, [loadEmails]);
-
-  const handleMarkRead = useCallback(async (id: string) => {
-    await markEmailAsRead(id);
-    loadEmails();
-  }, [loadEmails]);
-
-  /* 轮询邮箱 */
-  useEffect(() => {
-    if (isWebApp) return;
-    let intervalId: ReturnType<typeof setInterval> | null = null;
-
-    async function pollEmails() {
-      try {
-        const settings = await loadSettings();
-        if (!settings.imapEmail || !settings.imapAuthCode) return;
-
-        const lastUid = await getMaxUid();
-        const newEmails = await fetchImapEmails(
-          {
-            email: settings.imapEmail,
-            authCode: settings.imapAuthCode,
-            server: 'imap.163.com',
-            port: 993,
-          },
-          lastUid
-        );
-
-        if (newEmails.length > 0) {
-          await saveEmails(newEmails);
-          loadEmails();
-        }
-      } catch (err) {
-        console.error('[Dashboard] Email poll failed:', err);
-      }
-    }
-
-    // Initial poll
-    pollEmails();
-
-    // Setup interval
-    loadSettings().then((settings) => {
-      const minutes = Math.max(1, settings.imapPollInterval ?? 5);
-      if (settings.imapEmail && settings.imapAuthCode) {
-        intervalId = setInterval(pollEmails, minutes * 60 * 1000);
-      }
-    });
-
-    return () => {
-      if (intervalId) clearInterval(intervalId);
-    };
-  }, [loadEmails]);
-
   return (
-    <div className={`flex flex-col items-center justify-center relative overflow-hidden select-none ${isWebApp ? 'min-h-full py-16' : 'h-full'}`} style={{ backgroundColor: '#FAF9F6' }}>
+    <div className="flex flex-col items-center justify-center relative overflow-hidden select-none min-h-full py-16" style={{ backgroundColor: '#FAF9F6' }}>
       {/* 场景色调叠加 */}
       <div className={`absolute inset-0 bg-gradient-to-b ${scene.tint} pointer-events-none`} />
 
@@ -236,19 +147,18 @@ export default function Dashboard({ onNavigate }: DashboardProps) {
           }`}
           style={{ transitionDelay: '600ms' }}
         >
-          {isWebApp && (
+          {(
             <div className="mt-6 border-y border-stone-200 py-4 text-sm leading-6 text-stone-600">
               <p>写作、审核、排版与稿件管理</p>
               <p className="mt-1">稿件保存在此浏览器。使用 AI 前请<button type="button" className="ml-1 text-red-800 underline underline-offset-4" onClick={() => onNavigate('settings')}>配置模型</button>。</p>
             </div>
           )}
-          {!isWebApp && !loading && <Blackboard emails={emails} onMarkRead={handleMarkRead} onViewInbox={() => onNavigate('inbox')} />}
         </div>
       </div>
 
       {/* ── 底部快捷入口（教室物品） ── */}
       <div
-        className={`${isWebApp ? 'relative mt-10' : 'absolute bottom-10'} flex gap-8 transition-all duration-700 ${
+        className={`relative mt-10 flex gap-8 transition-all duration-700 ${
           mounted ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-3'
         }`}
         style={{ transitionDelay: '700ms' }}
@@ -275,7 +185,7 @@ export default function Dashboard({ onNavigate }: DashboardProps) {
                 </span>
               )}
             </div>
-            <span className={`text-xs tracking-wider transition-opacity duration-300 ${isWebApp ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'}`}>
+            <span className="text-xs tracking-wider transition-opacity duration-300 opacity-100">
               {item.label}
             </span>
           </button>

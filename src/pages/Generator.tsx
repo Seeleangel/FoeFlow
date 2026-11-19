@@ -30,6 +30,7 @@ import { getDefaultTheme } from '@/lib/themeLoader';
 import { analyzeArticleStyles } from '@/lib/articleStyleAnalyzer';
 import { saveDraft, saveConfirmedEditorialDraft } from '@/lib/draftStorage';
 import { AUTO_SAVE_DEBOUNCE_MS } from '@/lib/constants';
+import { track, contentHash } from '@/lib/analytics';
 import { showToast } from '@/components/ui/toaster';
 import ChatPanel from '@/components/generator/ChatPanel';
 import PreviewPanel from '@/components/generator/PreviewPanel';
@@ -440,6 +441,7 @@ export default function Generator() {
 
       if (!selectedTemplate) return;
 
+      void track('content_submitted', { flow: 'write', inputType: 'text', inputHash: contentHash(text), charCount: text.length, sessionId: session }).catch(console.error);
       const latestMessage = chatMessages[chatMessages.length - 1];
       const retrying = !chatInput.trim() && latestMessage?.role === 'user' && latestMessage.content === text;
       const newUserMessage: ChatMessage = { role: 'user', content: questionPayload?.bubbleText?.trim() || text, timestamp: new Date() };
@@ -746,7 +748,11 @@ export default function Generator() {
       const writer=persistenceRef.current!;if(writer.sessionId!==target)throw Error('stale_persistence');
       await writer.save(snapshot);
       const applied=await editorialState.confirm(async(next,expected)=>{await writer.confirm(snapshot,next,expected);});
-      if (applied) { flushRef.current={...snapshot,editorialSession:editorialState.getCurrent()}; setEditorial({status:'confirmed',notes:[],sources:[]}); showToast('已确认成稿','success'); }
+      if (applied) {
+        const confirmed = editorialState.getCurrent()!;
+        void track('editor_confirmed', { contentHash: confirmed.candidate?.contentHash ?? currentInputKey(confirmed).contentHash, sessionId: confirmed.sessionId }).catch(console.error);
+        flushRef.current={...snapshot,editorialSession:confirmed}; setEditorial({status:'confirmed',notes:[],sources:[]}); showToast('已确认成稿','success');
+      }
     } catch { showToast('成稿确认未保存或版本已变化，请重试。','error'); }
     finally { confirmationInFlight.current=false; setConfirming(false); }
   };
@@ -828,7 +834,10 @@ export default function Generator() {
     const html=editorialState.getCurrent() ? requireConfirmedOutput(editorialState.getCurrent()!).layout.html : safeArticleHtml(layoutHtml || generatedHtml);
     navigator.clipboard
       .writeText(html)
-      .then(() => showToast('HTML 已复制到剪贴板', 'success'))
+      .then(() => {
+        void track('html_copied', { contentHash: contentHash(html), sessionId: editorialState.getCurrent()?.sessionId ?? session }).catch(console.error);
+        showToast('HTML 已复制到剪贴板', 'success');
+      })
       .catch(() => showToast('无法访问剪贴板，请检查浏览器权限', 'error'));
   };
 
@@ -836,16 +845,19 @@ export default function Generator() {
     if (outputLocked) return;
     const title = generatedTitle || selectedTemplate?.name || '未命名文章';
     try {
-      if (editorialState.getCurrent()) await saveConfirmedEditorialDraft(editorialState.getCurrent()!,selectedTemplate?.id || '');
-      else await saveDraft({
-        id: crypto.randomUUID(),
-        templateId: selectedTemplate?.id || '',
-        mode: 'generator-draft',
-        paramsJson: { title },
-        contentHtml: safeArticleHtml(layoutHtml || generatedHtml),
-        contentText: generatedText,
-        createdAt: Date.now(),
-      });
+      const draftId = crypto.randomUUID();
+      const savedId = editorialState.getCurrent()
+        ? await saveConfirmedEditorialDraft(editorialState.getCurrent()!,selectedTemplate?.id || '')
+        : await saveDraft({
+          id: draftId,
+          templateId: selectedTemplate?.id || '',
+          mode: 'generator-draft',
+          paramsJson: { title },
+          contentHtml: safeArticleHtml(layoutHtml || generatedHtml),
+          contentText: generatedText,
+          createdAt: Date.now(),
+        }).then(() => draftId);
+      void track('draft_saved', { mode: 'generator-draft', contentHash: contentHash(safeArticleHtml(layoutHtml || generatedHtml)), sessionId: editorialState.getCurrent()?.sessionId ?? session, draftId: savedId }).catch(console.error);
       showToast('草稿已保存到工作台', 'success');
     } catch (err) {
       showToast('保存失败：' + String(err), 'error');
@@ -860,6 +872,7 @@ export default function Generator() {
     const bundle=current ? requireConfirmedOutput(current) : undefined;
     const blob = bundle ? await exportPublicDocumentToDocx(bundle.document) : await exportToDocx(title, paragraphs);
     downloadBlob(blob, `${bundle?.document.title ?? title}.docx`);
+    void track('word_exported', { contentHash: contentHash(bundle ? bundle.document.bodyMarkdown : generatedText), sessionId: current?.sessionId ?? session }).catch(console.error);
   };
 
   return (

@@ -4,6 +4,7 @@ import wasmUrl from 'sql.js/dist/sql-wasm.wasm?url'
 const STORE = 'workspace'
 const LEGACY_KEY = 'sqlite'
 const LEGACY_OWNER = 'legacy-owner'
+const FLUSH_DELAY_MS = 25
 const sqlite = () => initSqlJs({ locateFile: () => wasmUrl })
 
 function openStorage(): Promise<IDBDatabase> {
@@ -15,6 +16,8 @@ function openStorage(): Promise<IDBDatabase> {
   })
 }
 
+type Operation<T> = (db: Database) => T
+
 export async function openBrowserDb(workspace: string) {
   const key = `sqlite:${workspace}`
   const [SQL, storage] = await Promise.all([
@@ -23,39 +26,113 @@ export async function openBrowserDb(workspace: string) {
   ])
   storage.onversionchange = () => storage.close()
 
-  // IndexedDB queues read/write transactions across tabs. Read and replace the
-  // SQLite snapshot in one transaction so concurrent tabs cannot lose writes.
-  function access<T>(write: boolean, operation: (db: Database) => T): Promise<T> {
-    return new Promise((resolve, reject) => {
-      const tx = storage.transaction(STORE, write ? 'readwrite' : 'readonly')
+  let cache: Database | undefined
+  let cachePromise: Promise<Database> | undefined
+  let pending: Operation<unknown>[] = []
+  let flushTimer: ReturnType<typeof setTimeout> | undefined
+  let flushing: Promise<void> | undefined
+  const channel = typeof BroadcastChannel === 'undefined' ? undefined : new BroadcastChannel(`foeflow-db:${workspace}`)
+  channel?.addEventListener('message', () => {
+    if (pending.length || flushing) return
+    cache?.close()
+    cache = undefined
+    cachePromise = undefined
+  })
+
+  function loadCache(): Promise<Database> {
+    if (cache) return Promise.resolve(cache)
+    return cachePromise ??= new Promise((resolve, reject) => {
+      const tx = storage.transaction(STORE, 'readonly')
+      const request = tx.objectStore(STORE).get(key)
+      request.onsuccess = () => {
+        cache = new SQL.Database(request.result)
+        resolve(cache)
+      }
+      request.onerror = () => reject(request.error)
+      tx.onerror = () => reject(tx.error)
+    })
+  }
+
+  function flushBatch(): Promise<void> {
+    const batch = pending.splice(0)
+    return new Promise<void>((resolve, reject) => {
+      const tx = storage.transaction(STORE, 'readwrite')
       const store = tx.objectStore(STORE)
-      let result: T
+      let db: Database | undefined
       let failure: unknown
-      tx.oncomplete = () => resolve(result)
-      tx.onabort = () => reject(failure ?? tx.error ?? new Error('浏览器未能保存工作区'))
       const request = store.get(key)
       request.onsuccess = () => {
-        let db: Database | undefined
         try {
+          // Replay every optimistic operation on the latest snapshot so another
+          // tab's committed writes are never replaced by a stale local cache.
           db = new SQL.Database(request.result)
-          result = operation(db)
-          if (write) store.put(db.export(), key)
-        } catch (err) {
-          failure = err
+          for (const operation of batch) operation(db)
+          store.put(db.export(), key)
+        } catch (error) {
+          failure = error
           tx.abort()
-        } finally {
-          db?.close()
         }
+      }
+      tx.oncomplete = () => {
+        try {
+          for (const operation of pending) operation(db!)
+          const nextCache = db!
+          cache?.close()
+          cache = nextCache
+          db = undefined
+          cachePromise = Promise.resolve(nextCache)
+          channel?.postMessage('committed')
+          resolve()
+        } catch (error) {
+          failure = error
+          reject(error)
+        }
+      }
+      tx.onabort = () => {
+        pending = [...batch, ...pending]
+        db?.close()
+        reject(failure ?? tx.error ?? new Error('浏览器未能保存工作区'))
       }
     })
   }
 
+  function flush(): Promise<void> {
+    if (flushing) return flushing
+    flushing = (async () => {
+      while (pending.length) await flushBatch()
+    })().finally(() => { flushing = undefined })
+    return flushing
+  }
+
+  function scheduleFlush() {
+    if (flushing) return
+    if (flushTimer) clearTimeout(flushTimer)
+    flushTimer = setTimeout(() => {
+      flushTimer = undefined
+      flush().catch(error => console.error('[browserDb] flush failed:', error))
+    }, FLUSH_DELAY_MS)
+  }
+
+  const flushOnHide = () => { flush().catch(error => console.error('[browserDb] flush failed:', error)) }
+  window.addEventListener('pagehide', flushOnHide)
+  document.addEventListener('visibilitychange', flushOnHide)
+
+  function execute<T>(operation: Operation<T>): Promise<T> {
+    return loadCache().then(db => {
+      const result = operation(db)
+      pending.push(operation as Operation<unknown>)
+      scheduleFlush()
+      return result
+    })
+  }
+
   return {
+    flush,
     execute(query: string, values?: unknown[]) {
-      return access(true, (db) => { db.run(query, values as SqlValue[] | undefined); return { rowsAffected: db.getRowsModified() } })
+      return execute((db) => { db.run(query, values as SqlValue[] | undefined); return { rowsAffected: db.getRowsModified() } })
     },
     select<T>(query: string, values?: unknown[]) {
-      return access<T>(false, (db) => {
+      return loadCache().then(db => {
         const statement = db.prepare(query, values as SqlValue[] | undefined)
         try {
           const rows: Record<string, SqlValue>[] = []
@@ -115,7 +192,7 @@ export async function importLegacyWorkspace(workspace: string): Promise<void> {
           if (hasContent) throw new Error('请先在空工作区导入旧版资料；现有资料未被覆盖。')
           from = new SQL.Database(snapshot.result)
           if (from.exec("SELECT name FROM sqlite_master WHERE name='settings'").length) {
-            from.run("DELETE FROM settings WHERE key='apiKey' OR key LIKE 'imap%' OR key LIKE 'license%'")
+            from.run("DELETE FROM settings WHERE key='apiKey' OR key LIKE 'imap%'")
           }
           store.put(from.export(), key)
           store.put(workspace, LEGACY_OWNER)

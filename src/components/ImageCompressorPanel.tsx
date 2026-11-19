@@ -1,5 +1,4 @@
 import { downloadBlob } from '@/lib/browserImage'
-import { isWebApp } from '@/lib/platform'
 import { useEffect, useRef } from 'react'
 import { Image, FolderOpen, Trash2, Play, X, Loader2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -14,12 +13,10 @@ interface ImageCompressorPanelProps {
 export default function ImageCompressorPanel({ isActive = true }: ImageCompressorPanelProps) {
   const {
     files,
-    outputDir,
     isProcessing,
     addFiles,
     removeFile,
     clearFiles,
-    selectOutputDir,
     processFiles,
   } = useImageCompressor()
 
@@ -57,7 +54,6 @@ export default function ImageCompressorPanel({ isActive = true }: ImageCompresso
       return
     }
     await processFiles()
-    if (!isWebApp) showToast('处理完成', 'success')
   }
 
   const getStatusBadge = (status: string) => {
@@ -106,7 +102,7 @@ export default function ImageCompressorPanel({ isActive = true }: ImageCompresso
         {files.length === 0 && (
           <>
             <p className="text-stone-600 font-medium">拖拽图片到此处，或点击选择</p>
-            <p className="text-xs text-stone-400 mt-1">支持 JPG / PNG / WebP，最多 50 张，单张不超过 {isWebApp ? '20MB' : '200MB'}</p>
+            <p className="text-xs text-stone-400 mt-1">支持 JPG / PNG / WebP，最多 50 张，单张不超过 20MB</p>
             <p className="text-xs text-stone-400 mt-0.5">也可直接 Ctrl+V 粘贴图片</p>
           </>
         )}
@@ -164,19 +160,10 @@ export default function ImageCompressorPanel({ isActive = true }: ImageCompresso
           <div className="flex items-center gap-2 text-sm text-stone-500">
             <FolderOpen className="w-4 h-4" />
             <span className="truncate max-w-xs">
-              {isWebApp ? '在浏览器压缩，完成后下载' : outputDir || '未选择输出目录'}
+              在浏览器压缩，完成后下载
             </span>
           </div>
           <div className="flex items-center gap-2">
-            {!isWebApp && <Button
-              variant="outline"
-              size="sm"
-              onClick={selectOutputDir}
-              disabled={isProcessing}
-            >
-              <FolderOpen className="w-3.5 h-3.5 mr-1.5" />
-              选择目录
-            </Button>}
             <Button
               variant="outline"
               size="sm"

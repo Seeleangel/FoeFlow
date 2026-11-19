@@ -7,9 +7,8 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Skeleton } from '@/components/ui/skeleton';
-import { Key, Save, Palette, BookOpen, Info, Sparkles, Shield, Library, Mail, RefreshCw, LogOut, ExternalLink, ChevronDown, ChevronRight } from 'lucide-react';
+import { Key, Save, Palette, BookOpen, Info, Sparkles, Shield, Library, Mail, ExternalLink, ChevronDown, ChevronRight } from 'lucide-react';
 import { loadSettings, saveSettings } from '@/lib/settingsStorage';
-import { invoke } from '@tauri-apps/api/core';
 import { showToast } from '@/components/ui/toaster';
 import type { AppSettings } from '@/types';
 
@@ -232,84 +231,6 @@ export default function Settings({ onOpenMailbox }: { onOpenMailbox?: () => void
         </div>
       )}
 
-      {/* 许可证信息 */}
-      {!isWebApp && settings.licenseCode && (
-        <div className="mb-8">
-          <div className="flex items-center gap-3 mb-4">
-            <div className="w-10 h-10 rounded-lg bg-green-50 flex items-center justify-center">
-              <Shield className="w-5 h-5 text-green-600" />
-            </div>
-            <div>
-              <h2 className="text-lg font-semibold text-stone-900">许可证信息</h2>
-              <p className="text-sm text-stone-500">已激活，可离线使用</p>
-            </div>
-          </div>
-          <div className="space-y-4 p-6 bg-white border border-stone-200 rounded-lg">
-            <div className="flex justify-between text-sm">
-              <span className="text-stone-500">校验码</span>
-              <span className="text-stone-700 font-mono">
-                {settings.licenseCode.slice(0, 4)}-****-****-{settings.licenseCode.slice(-4)}
-              </span>
-            </div>
-            {settings.licenseExpiresAt && (
-              <div className="flex justify-between text-sm">
-                <span className="text-stone-500">有效期至</span>
-                <span className="text-stone-700">
-                  {new Date(settings.licenseExpiresAt * 1000).toLocaleDateString()}
-                </span>
-              </div>
-            )}
-            <div className="flex gap-3 pt-2">
-              <button
-                onClick={async () => {
-                  try {
-                    const status = await invoke<{
-                      active: boolean;
-                      code?: string;
-                      fingerprint?: string;
-                      token?: string;
-                      expires_at?: number;
-                    }>('check_activation');
-                    if (status.active && status.code) {
-                      const s = {
-                        ...settings,
-                        licenseCode: status.code,
-                        licenseFingerprint: status.fingerprint,
-                        licenseToken: status.token,
-                        licenseExpiresAt: status.expires_at,
-                      };
-                      await saveSettings(s);
-                      setSettings(s);
-                    }
-                    alert('激活状态已刷新');
-                  } catch {
-                    alert('刷新失败');
-                  }
-                }}
-                className="px-4 py-2 text-sm text-stone-600 hover:text-stone-900 border border-stone-200 rounded-lg transition-colors flex items-center gap-1.5"
-              >
-                <RefreshCw className="w-4 h-4" />
-                刷新状态
-              </button>
-              <button
-                onClick={async () => {
-                  if (!confirm('确定要退出激活吗？需要重新输入校验码。')) return;
-                  await invoke('clear_license');
-                  const s = { ...settings, licenseCode: undefined, licenseFingerprint: undefined, licenseToken: undefined, licenseExpiresAt: undefined };
-                  await saveSettings(s);
-                  setSettings(s);
-                  window.location.reload();
-                }}
-                className="px-4 py-2 text-sm text-red-600 hover:text-red-700 border border-red-200 rounded-lg transition-colors flex items-center gap-1.5"
-              >
-                <LogOut className="w-4 h-4" />
-                退出激活
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
       {legacyAvailable && <section className="mb-8 rounded-lg border border-stone-200 bg-white p-5">
         <h2 className="text-base font-semibold text-stone-900">旧版工作区</h2>
         <p className="mt-2 text-sm text-stone-600">此浏览器有升级前的资料。确认资料属于你后，可将其导入当前空工作区；模型密钥需重新填写。</p>
@@ -324,57 +245,6 @@ export default function Settings({ onOpenMailbox }: { onOpenMailbox?: () => void
           <Button className="mt-3" type="button" variant="outline" onClick={onOpenMailbox}>前往邮件箱</Button>
         </section>
       )}
-      {!isWebApp && <div className="mb-8">
-        <div className="flex items-center gap-3 mb-4">
-          <div className="w-10 h-10 rounded-lg bg-amber-50 flex items-center justify-center">
-            <Mail className="w-5 h-5 text-amber-600" />
-          </div>
-          <div>
-            <h2 className="text-lg font-semibold text-stone-900">163 邮箱配置</h2>
-            <p className="text-sm text-stone-500">连接邮箱自动获取未读邮件到待办</p>
-          </div>
-        </div>
-        <div className="space-y-4 p-6 bg-white border border-stone-200 rounded-lg">
-          <div className="space-y-2">
-            <Label htmlFor="imap-email">邮箱地址</Label>
-            <Input
-              id="imap-email"
-              value={settings.imapEmail ?? ''}
-              onChange={(e) => setSettings({ ...settings, imapEmail: e.target.value })}
-              placeholder="example@163.com"
-            />
-          </div>
-          <div className="space-y-2">
-            <Label htmlFor="imap-auth-code">IMAP 授权码</Label>
-            <Input
-              id="imap-auth-code"
-              type="password"
-              value={settings.imapAuthCode ?? ''}
-              onChange={(e) => setSettings({ ...settings, imapAuthCode: e.target.value })}
-              placeholder="在 163 邮箱设置中生成的授权码"
-            />
-            <p className="text-xs text-stone-400">
-              不是登录密码。请前往 163 邮箱 → 设置 → IMAP/SMTP → 开启服务并获取授权码
-            </p>
-          </div>
-          <div className="space-y-2">
-            <Label htmlFor="imap-interval">轮询间隔（分钟）</Label>
-            <Input
-              id="imap-interval"
-              type="number"
-              min={1}
-              max={60}
-              value={settings.imapPollInterval ?? 5}
-              onChange={(e) => {
-                const val = parseInt(e.target.value, 10);
-                setSettings({ ...settings, imapPollInterval: Number.isNaN(val) ? 5 : val });
-              }}
-              placeholder="5"
-            />
-          </div>
-        </div>
-      </div>}
-
       {/* 品牌色设置 */}
       <div className="mb-8">
         <div className="flex items-center gap-3 mb-4">
@@ -473,7 +343,7 @@ export default function Settings({ onOpenMailbox }: { onOpenMailbox?: () => void
           </div>
           <div className="pt-3 border-t border-stone-100">
             <p className="text-xs text-stone-400 leading-relaxed">
-              {isWebApp ? '面向公众号运营的浏览器工作台。文稿和设置存储在此浏览器；使用 AI 时，相关素材会发送给配置的模型服务。' : '本工具为华东师范大学教育学部公众号「未来教育引领者」的桌面端辅助应用，基于校内大模型 API 提供智能审核、文章生成、AI 排版等功能。'}
+              面向公众号运营的浏览器工作台。文稿和设置存储在此浏览器；使用 AI 时，相关素材会发送给配置的模型服务。
             </p>
           </div>
         </div>

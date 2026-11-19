@@ -1,4 +1,20 @@
-import type { AuditIssue } from '@/types';
+import { AUDIT_RULE_IDS, type AuditResult } from '@/types';
+import { withAuditIssueIds } from './auditFeedback';
+
+const AUDIT_RULE_ID_SET: ReadonlySet<string> = new Set(AUDIT_RULE_IDS);
+
+const SEVERITY_ALIASES: Record<string, 'high' | 'medium' | 'low' | 'pass'> = {
+  high: 'high', critical: 'high', blocking: 'high', fatal: 'high', 严重: 'high', 高危: 'high', 致命: 'high',
+  medium: 'medium', warning: 'medium', 中: 'medium', 中危: 'medium', 警告: 'medium',
+  low: 'low', info: 'low', 低: 'low', 低危: 'low', 提示: 'low',
+  pass: 'pass', 通过: 'pass',
+};
+const DIMENSION_ALIASES: Record<string, 'text' | 'content' | 'compliance' | 'layout'> = {
+  text: 'text', typo: 'text', punctuation: 'text', 文字: 'text', 文本: 'text',
+  content: 'content', date_consistency: 'content', logic_conflict: 'content', notification_completeness: 'content', paragraph_length: 'content', structure_clarity: 'content', 内容: 'content',
+  compliance: 'compliance', sensitive_words: 'compliance', copyright_image: 'compliance', portrait_rights: 'compliance', political_risk: 'compliance', 合规: 'compliance',
+  layout: 'layout', image_alt: 'layout', 排版: 'layout', 图片: 'layout',
+};
 
 function repairUnescapedQuotes(json: string): string {
   let result = '';
@@ -53,7 +69,7 @@ function repairUnescapedQuotes(json: string): string {
   return result;
 }
 
-export function parseAuditResult(raw: string): AuditIssue[] {
+export function parseAuditResult(raw: string): AuditResult {
   // 1. 尝试提取最外层 JSON 数组（兼容前后有废话或 markdown 的情况）
   const arrayMatch = raw.match(/\[[\s\S]*\]/);
   const candidate = arrayMatch ? arrayMatch[0] : raw;
@@ -66,42 +82,54 @@ export function parseAuditResult(raw: string): AuditIssue[] {
 
   // 3. 解析 JSON，先尝试原样解析，失败后做引号修复再试
   let parsed: unknown;
+  let parseStatus: 'ok' | 'degraded' = 'ok';
   try {
     parsed = JSON.parse(cleaned);
   } catch {
     try {
       const repaired = repairUnescapedQuotes(cleaned);
       parsed = JSON.parse(repaired);
+      parseStatus = 'degraded';
     } catch {
-      const preview = raw.length > 300 ? raw.slice(0, 300) + '…' : raw;
-      return [
-        {
-          dimension: 'text',
-          severity: 'low',
-          message: `AI 返回格式异常，无法解析结构化结果。原始响应：${preview}`,
-          suggestion: '请检查 API 响应或手动核对原文',
-        },
-      ];
+      return { issues: [], parseStatus: 'failed', rawResponse: raw };
     }
   }
 
-  if (Array.isArray(parsed)) {
-    const issues = parsed.map((item) => ({
-      dimension: item.dimension || 'text',
-      severity: item.severity || 'low',
+  if (!Array.isArray(parsed)) {
+    return { issues: [], parseStatus: 'failed', rawResponse: raw };
+  }
+
+  let unknownValueCount = 0;
+  const issues = withAuditIssueIds(parsed.map((item) => {
+    const severityKey = String(item.severity ?? '').toLowerCase();
+    const dimensionKey = String(item.dimension ?? '').toLowerCase();
+    const severity = SEVERITY_ALIASES[severityKey] ?? 'high';
+    const dimension = DIMENSION_ALIASES[dimensionKey] ?? 'text';
+    if (severityKey && !SEVERITY_ALIASES[severityKey]) unknownValueCount++;
+    if (dimensionKey && !DIMENSION_ALIASES[dimensionKey]) unknownValueCount++;
+    return {
+      dimension,
+      severity,
+      ruleId: typeof item.ruleId === 'string' && AUDIT_RULE_ID_SET.has(item.ruleId) ? item.ruleId : null,
       message: item.message || '',
       suggestion: item.suggestion || '',
-      location: item.location,
-    }));
-    // 过滤掉自相矛盾的 issue（LLM 分析后确认无误但仍输出的条目）
-    const selfContradictKeywords = [
-      '无需修改', '计算无误', '此处无误', '核实无误', '经复核', '经仔细核算',
-      '计算正确', '无错误', '不存在问题', '没有问题', '并非错误', '不是错误',
-    ];
-    return issues.filter((issue) => {
-      const text = `${issue.message} ${issue.suggestion}`.toLowerCase();
-      return !selfContradictKeywords.some((kw) => text.includes(kw.toLowerCase()));
-    });
-  }
-  return [];
+      location: item.excerpt ?? item.location,
+    };
+  }));
+  // 过滤掉自相矛盾的 issue（LLM 分析后确认无误但仍输出的条目）
+  const selfContradictKeywords = [
+    '无需修改', '计算无误', '此处无误', '核实无误', '经复核', '经仔细核算',
+    '计算正确', '无错误', '不存在问题', '没有问题', '并非错误', '不是错误',
+  ];
+  const filteredIssues = issues.filter((issue) => {
+    const text = `${issue.message} ${issue.suggestion}`.toLowerCase();
+    return !selfContradictKeywords.some((kw) => text.includes(kw.toLowerCase()));
+  });
+  return {
+    issues: filteredIssues,
+    parseStatus,
+    filteredOutCount: issues.length - filteredIssues.length,
+    unknownValueCount,
+    ...(parseStatus === 'degraded' ? { rawResponse: raw } : {}),
+  };
 }

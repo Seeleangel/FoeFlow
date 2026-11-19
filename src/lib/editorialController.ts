@@ -11,13 +11,19 @@ import { validateAcceptance, sourceRequirementSatisfied, sourceWaiver } from './
 import { applyToolEvents, startEditorialRun } from './editorialState';
 import { applyEditorTurn, ensureQuestionState, activeBatch, latestUnprocessedEditorMessage, questionProjection, sessionAsTurnView } from './editorialTurnState';
 import { processEditorTurn, validateAnswerMappings, type AnswerMappingResult } from './editorialTurnProcessor';
-import type { ModelCallRecord, RunReport, StopRecord } from './editorialTypesV3';
 import { classifyFailure, failureFromError, makeStopRecord, type FailureDescriptor } from './editorialFailure';
 import { loadRequiredSource, readSourceDocument, recordSourceConsumption, SourceSearchCache, localSourcePort, type SourcePort } from './editorialSources';
 import { getAllThemes, getDefaultTheme } from './themeLoader';
-import { DEFAULT_RUN_BUDGET, RunBudgetSchema, ToolActionSchema, ReviewStampSchema, EditorialNoteSchema, gateEffectOf, hashText, stableJson, sameEntitySet, currentInputKey, sameInputKey, artifactNotesKey, type EditorialSession, type EditorialOutcome, type EditorialToolEvent, type ToolAction, type ToolResult, type RunBudget, type GateReport, type LoadedSource, type EditorialNote, type ReviewStamp } from './editorialTypes';
-export type EditorialStage = 'preflight' | 'extract' | 'decide' | 'write' | 'review' | 'repair' | 'mapping';
-export type EditorialModelPort = (request: { stage: EditorialStage; data: Record<string, unknown> }, signal: AbortSignal) => Promise<string>;
+import { buildAuditPrompt } from './apiClient';
+import { parseAuditResult } from './auditParser';
+import { DEFAULT_PROMPTS } from './promptStorage';
+import { startAgentRun, finishAgentRun } from './analytics';
+import { AUDIT_RULE_IDS } from '@/types';
+import { DEFAULT_RUN_BUDGET, RunBudgetSchema, ToolActionSchema, ReviewStampSchema, EditorialNoteSchema, gateEffectOf, hashText, stableJson, sameEntitySet, currentInputKey, sameInputKey, artifactNotesKey, type EditorialSession, type EditorialOutcome, type EditorialToolEvent, type ToolAction, type ToolResult, type RunBudget, type GateReport, type LoadedSource, type EditorialNote, type ReviewStamp, type AuditToolResult } from './editorialTypes';
+import type { ModelCallRecord, ModelCallMetadata, RunReport, StopRecord } from './editorialTypesV3';
+export type EditorialStage = 'preflight' | 'extract' | 'decide' | 'write' | 'audit' | 'review' | 'repair' | 'mapping';
+export type EditorialModelResult = string | ({ content: string } & ModelCallMetadata);
+export type EditorialModelPort = (request: { stage: EditorialStage; data: Record<string, unknown> }, signal: AbortSignal) => Promise<EditorialModelResult>;
 export interface ControllerOptions {
   session: EditorialSession; model: EditorialModelPort; signal: AbortSignal; sources?: SourcePort; budget?: Partial<RunBudget>;
   template?: { name: string; structureJson: Record<string, unknown> }; runId?: string; now?: () => number; isCurrent?: () => boolean;
@@ -36,12 +42,13 @@ export function canHandoff(s: EditorialSession): GateReport {
   for (const gap of openGaps(s)) require(gap.id, false, gap.label + '：' + gap.reason);
   gate.blockers = [...new Set(gate.blockers)]; return gate;
 }
-export function allowedActions(s: EditorialSession, budget: RunBudget): ToolAction['tool'][] {
+export function allowedActions(s: EditorialSession, budget: RunBudget, auditedContentHash?: string, retryFailedAudit = false): ToolAction['tool'][] {
   const actions: ToolAction['tool'][] = [];
   if (budget.searches > 0) actions.push('search');
   if (s.task.requiredSources.some(source => !sourceRequirementSatisfied(s, source) && !sourceWaiver(s, source.id))) actions.push('read');
   if (openGaps(s).length) actions.push('ask');
   if (budget.writes > 0 && budget.modelCalls > 0 && taskContractValid(s) && !openGaps(s).length) actions.push('write');
+  if (s.candidate && budget.modelCalls > 0 && (auditedContentHash !== s.candidate.contentHash || retryFailedAudit)) actions.push('audit');
   if (s.candidate && budget.modelCalls > 0 && (!s.review || !sameInputKey(s.review.inputKey, currentInputKey(s)))) actions.push('review');
   if (s.candidate && makePublicDocument(s).document && (!s.layout || s.layout.contentHash !== s.candidate.contentHash)) actions.push('layout');
   if (!canHandoff(s).blockers.length) actions.push('submit'); return actions;
@@ -106,7 +113,7 @@ function normalizeAction(raw: Record<string, unknown>, s: EditorialSession): Too
       return ToolActionSchema.parse({ tool: 'ask', gapIds: ids });
     }
     case 'read': return ToolActionSchema.parse({ tool: 'read', documentId: raw.documentId, sourceRequirementId: raw.sourceRequirementId, ...(raw.range ? { range: raw.range } : {}) });
-    case 'review': case 'submit': return { tool: raw.tool };
+    case 'audit': case 'review': case 'submit': return { tool: raw.tool };
     case 'layout': return ToolActionSchema.parse({ tool: 'layout', themeId: raw.themeId ?? raw.theme ?? getDefaultTheme().name });
     default: throw new Error('unknown_tool');
   }
@@ -126,20 +133,42 @@ export async function runEditorialController(options: ControllerOptions): Promis
   }
   const priorStop = options.resumeFromStop ? s.lastRun?.stop : undefined;
   s = { ...s, lastRun: { runId: s.activeRunId!, startedAt: new Date(now()).toISOString(), endedAt: '', outcome: 'needs_editor', ...(priorStop ? { stop: priorStop } : {}), modelCalls: [], agentDiagnostics: s.agentDiagnostics ?? [] } };
+  const runAnalytics = {
+    inputHash: hashText(stableJson({ evidence: options.session.evidence, task: options.session.task })),
+    candidateHash: options.session.candidate?.contentHash ?? null,
+    trigger: options.resumeFromStop ? 'resume' : 'user',
+  };
+  let agentRunWrite = startAgentRun({ runId: s.activeRunId!, sessionId: s.sessionId, startedAt: started, ...runAnalytics })
+    .catch(error => console.error('[analytics] agent run start failed:', error));
   const used = { decisions: 0, writes: 0, searches: 0, modelCalls: 0 }; let currentStage: EditorialStage | undefined; let stalls = 0; let writeFailures = 0; let observation = '开始任务预检。'; let lastWriteFailure = ''; let repairReview:ReviewStamp|undefined=options.session.review;
+  let auditState: { contentHash: string; result: AuditToolResult } | undefined;
+  let auditGate: { pending: boolean; issues: AuditToolResult['issues'] } = { pending: false, issues: [] };
+  let auditAttempts = 0;
+  const maxAuditAttempts = 3;
+  let lastModelMetadata: ModelCallMetadata = {};
   const sources = options.sources ?? localSourcePort; const cache = new SourceSearchCache(sources); const attemptedRequired = new Set<string>(); const writeKeys = new Set<string>(); const contentHistory = new Set(s.candidate ? [s.candidate.contentHash] : []); const fingerprints = new Set<string>();
   const remaining = (): RunBudget => ({ ...config, decisions: config.decisions - used.decisions, writes: config.writes - used.writes, searches: config.searches - used.searches, modelCalls: config.modelCalls - used.modelCalls });
+  const currentAudit = () => s.candidate && auditState?.contentHash === s.candidate.contentHash ? auditState.result : undefined;
+  const availableActions = () => {
+    const actions = allowedActions(s, remaining(), auditState?.contentHash, currentAudit()?.parseStatus === 'failed');
+    return auditAttempts < maxAuditAttempts ? actions : actions.filter(action => action !== 'audit');
+  };
+  const currentAuditBlocking = () => currentAudit()?.issues.filter(issue => issue.severity === 'high') ?? [];
+  const auditBlocking = () => auditGate.issues;
+  const auditNeedsReview = () => (auditGate.pending || auditGate.issues.length > 0) && (!currentAudit() || currentAudit()?.parseStatus === 'failed');
   const closeRun = (outcome: RunReport['outcome']) => {
     if (!s.lastRun) return;
     const report: RunReport = { ...s.lastRun, endedAt: new Date(now()).toISOString(), outcome, agentDiagnostics: s.agentDiagnostics ?? [] };
     if (outcome !== 'stopped' && outcome !== 'cancelled') delete report.stop;
     s = { ...s, lastRun: report, revision: s.revision + 1, ...(outcome === 'needs_editor' ? { phase: 'waiting_input' as const } : {}) };
+    agentRunWrite = agentRunWrite.then(() => finishAgentRun(structuredClone(report), { ...runAnalytics, candidateHash: s.candidate?.contentHash ?? null, gateBlockCount: canHandoff(s).blockers.length }))
+      .catch(error => console.error('[analytics] agent run finish failed:', error));
     if (outcome !== 'ready') options.onCheckpoint?.(structuredClone(s));
   };
   const recordModelCall = (record: ModelCallRecord) => { if (!s.lastRun) return; s = { ...s, lastRun: { ...s.lastRun, modelCalls: [...s.lastRun.modelCalls, record] } }; };
-  const recordModelAttempt = (stage: string, attempt: number, result: ModelCallRecord['result'], startedAt: string, endedAt: string, acceptedCount = 0, quarantinedCount = 0, errorCodes: string[] = []) => recordModelCall({
+  const recordModelAttempt = (stage: string, attempt: number, result: ModelCallRecord['result'], startedAt: string, endedAt: string, acceptedCount = 0, quarantinedCount = 0, errorCodes: string[] = [], metadata: ModelCallMetadata = {}) => recordModelCall({
     callId: stage + '-' + hashText(s.sessionId + ':' + s.revision + ':' + stage + ':' + attempt + ':' + startedAt).slice(0, 16),
-    stage, attempt, contractVersion: 'v3', startedAt, endedAt, result, acceptedCount, quarantinedCount, errorCodes,
+    stage, attempt, contractVersion: 'v3', startedAt, endedAt, result, acceptedCount, quarantinedCount, errorCodes, ...metadata,
   });
   const mutateLastModelCall = (stage: string, patch: Partial<ModelCallRecord>) => {
     if (!s.lastRun) return;
@@ -166,7 +195,7 @@ export async function runEditorialController(options: ControllerOptions): Promis
     s = applyToolEvents(s, events); guard(); for (const event of events) { guard(); options.onEvent?.(structuredClone(event)); } guard(); options.onCheckpoint?.(structuredClone(s));
   };
   const updateGaps = () => { const gaps = deriveGaps(s); if (!sameEntitySet(s.gaps, gaps)) emit([{ type: 'gaps_updated', gaps }]); };
-  const toolResult = (tool: ToolAction['tool'], status: ToolResult['status'], code: string) => { guard(); observation = code; options.onToolResult?.({ tool, status, code, changedIds: [], events: [], allowedNext: allowedActions(s, remaining()), diagnostics: [] }); };
+  const toolResult = (tool: ToolAction['tool'], status: ToolResult['status'], code: string) => { guard(); observation = code; options.onToolResult?.({ tool, status, code, changedIds: [], events: [], allowedNext: availableActions(), diagnostics: [] }); };
   const ask = async (stage: EditorialStage, data: Record<string, unknown>, attempt = 1): Promise<string> => {
     const logical = logicalStage(stage, data);
     currentStage = logical; guard(); if (used.modelCalls >= config.modelCalls) throw new Error('model_budget_exhausted');
@@ -174,9 +203,12 @@ export async function runEditorialController(options: ControllerOptions): Promis
     used.modelCalls++; options.onStep?.(stage === 'decide' ? 'Agent 正在选择下一步' : stage === 'mapping' ? 'Agent 正在对应编辑的回复' : 'Agent：' + stage); guard();
     const startedAt = new Date(now()).toISOString();
     try {
+      lastModelMetadata = {};
       const reply = await abortable(options.model({ stage, data }, signal), signal); guard();
-      recordModelAttempt(logical, attempt, 'ok', startedAt, new Date(now()).toISOString());
-      return reply;
+      const content = typeof reply === 'string' ? reply : reply.content;
+      if (typeof reply !== 'string') lastModelMetadata = { usage: reply.usage, latencyMs: reply.latencyMs, modelName: reply.modelName, responseModelName: reply.responseModelName };
+      recordModelAttempt(logical, attempt, 'ok', startedAt, new Date(now()).toISOString(), 0, 0, [], lastModelMetadata);
+      return content;
     } catch (error) {
       recordModelAttempt(logical, attempt, 'transport_error', startedAt, new Date(now()).toISOString(), 0, 0, [error instanceof Error ? error.message : 'transport_error']);
       throw error;
@@ -273,7 +305,8 @@ export async function runEditorialController(options: ControllerOptions): Promis
     await consume(needed);
   };
   const finish = (): EditorialOutcome | undefined => {
-    updateGaps(); const gate = canHandoff(s); if (gate.blockers.length) return;
+    updateGaps(); if (auditBlocking().length) return;
+    const gate = canHandoff(s); if (gate.blockers.length) return;
     closeRun('ready');
     emit([{ type: 'gate_recorded', gate }]); emit([{ type: 'handoff_ready' }]);
     return { type: 'draft', session: s, artifact: s.candidate!, handoff: { status: 'pending' } };
@@ -297,9 +330,12 @@ export async function runEditorialController(options: ControllerOptions): Promis
     return { type: failed ? 'failed' : 'incomplete', session: s, reason: code };
   };
   const isAskableGap = (gap: EditorialSession['gaps'][number]) => gap.askable ?? (gap.gapClass ? gap.gapClass === 'fact' || gap.gapClass === 'authorization' : gap.kind !== 'plan_ambiguity');
-  const failedConstraintIds = (): string[] => s.candidate
-    ? validateAcceptance(s).checks.filter(check => check.status === 'fail' && s.task.criteria.some(criterion => criterion.id === check.criterionId)).map(check => check.criterionId)
-    : [];
+  const failedConstraintIds = (): string[] => {
+    const ids = s.candidate
+      ? validateAcceptance(s).checks.filter(check => check.status === 'fail' && s.task.criteria.some(criterion => criterion.id === check.criterionId)).map(check => check.criterionId)
+      : [];
+    return [...ids, ...currentAuditBlocking().map((issue, index) => 'audit:' + (issue.ruleId ?? 'unassigned') + ':' + index)];
+  };
   const markConstraintBudgetExhausted = () => {
     const gaps = deriveGaps(s);
     const next = gaps.map(gap => gap.gapClass === 'constraint' && gap.state === 'unmet' ? { ...gap, state: 'blocked_by_constraint' as const } : gap);
@@ -311,6 +347,8 @@ export async function runEditorialController(options: ControllerOptions): Promis
     const askable = openGaps(s).filter(gap => gap.state === 'open' && isAskableGap(gap));
     if (askable.length && !activeBatch(s)) return { tool: 'ask', gapIds: askable.map(gap => gap.id) };
     if (taskContractValid(s) && !s.candidate && remaining().writes > 0 && remaining().modelCalls > 0 && !openGaps(s).length) return { tool: 'write', instructions: '按当前任务与验收项写作', repairCriterionIds: [] };
+    if (s.candidate && auditNeedsReview() && remaining().modelCalls > 0) return { tool: 'audit' };
+    if (s.candidate && currentAuditBlocking().length && remaining().modelCalls > 0 && !openGaps(s).length) return { tool: 'write', instructions: '修复审核发现的高危问题', repairCriterionIds: failedConstraintIds() };
     if (s.candidate && (!s.review || !sameInputKey(s.review.inputKey, currentInputKey(s)))) return { tool: 'review' };
     if (s.candidate && (!s.layout || s.layout.contentHash !== s.candidate.contentHash)) return { tool: 'layout', themeId: getDefaultTheme().name };
     if (!canHandoff(s).blockers.length) return 'ready';
@@ -342,6 +380,42 @@ export async function runEditorialController(options: ControllerOptions): Promis
       }
     } catch { /* not JSON */ }
     return diagnostics.map(diagnostic => diagnostic.message).filter(Boolean).join('；') || '生成的正文不符合正文契约';
+  };
+  const audit = async () => {
+    if (!s.candidate) { toolResult('audit', 'rejected', 'audit_requires_candidate'); return false; }
+    if (currentAudit() && currentAudit()?.parseStatus !== 'failed') { toolResult('audit', 'no_progress', 'audit_reused'); return false; }
+    if (auditAttempts >= maxAuditAttempts) { toolResult('audit', 'rejected', 'audit_budget_exhausted'); return false; }
+    const candidate = s.candidate;
+    const prompt = await buildAuditPrompt(candidate.title + '\n' + candidate.bodyMarkdown, [...AUDIT_RULE_IDS], DEFAULT_PROMPTS.auditPrompt);
+    const startedAt = now();
+    auditAttempts++;
+    const raw = await ask('audit', { prompt });
+    const parsed = parseAuditResult(raw);
+    const result: AuditToolResult = {
+      parseStatus: parsed.parseStatus ?? 'ok',
+      issues: parsed.issues.slice(0, 32).map(issue => ({
+        ruleId: issue.ruleId ?? null,
+        severity: issue.severity,
+        excerpt: (issue.location || issue.message).slice(0, 2000),
+        message: issue.message.slice(0, 2000),
+        suggestion: issue.suggestion.slice(0, 2000),
+      })),
+      filteredOutCount: parsed.filteredOutCount ?? 0,
+      usage: lastModelMetadata.usage ?? null,
+      latencyMs: lastModelMetadata.latencyMs ?? Math.max(0, now() - startedAt),
+      modelName: lastModelMetadata.modelName ?? null,
+      responseModelName: lastModelMetadata.responseModelName ?? null,
+    };
+    if (result.parseStatus === 'failed') auditGate.pending = true;
+    else auditGate = { pending: false, issues: result.issues.filter(issue => issue.severity === 'high') };
+    auditState = { contentHash: candidate.contentHash, result };
+    if (result.filteredOutCount > 0) {
+      emit([{ type: 'agent_diagnostic_recorded', diagnostic: { owner: 'audit:parser', code: 'audit_issues_filtered', message: `审核返回中有 ${result.filteredOutCount} 条自相矛盾结果被过滤，空结果不能直接视为干净稿件。`, refs: [] } }]);
+    }
+    const code = result.parseStatus === 'failed' ? 'audit_parse_failed' : 'audit_recorded';
+    observation = code;
+    guard(); options.onToolResult?.({ tool: 'audit', status: result.parseStatus === 'failed' ? 'failed' : 'progress', code, changedIds: [], events: [], allowedNext: availableActions(), diagnostics: [], audit: result });
+    return true;
   };
   const review = async () => {
     if (!s.candidate || s.review && sameInputKey(s.review.inputKey, currentInputKey(s))) { toolResult('review', 'no_progress', 'review_reused'); return; }
@@ -463,12 +537,14 @@ export async function runEditorialController(options: ControllerOptions): Promis
     updateGaps(); fingerprints.add(qualityFingerprint(s)); let previousQuality=qualityMarks(s);
     while (used.decisions < config.decisions) {
       guard(); const done = finish(); if (done) return done;
+      if ((auditGate.pending || auditGate.issues.length) && remaining().modelCalls <= 0) return stop(auditGate.pending ? 'audit_parse_failed' : 'audit_unresolved');
+      if (auditAttempts >= maxAuditAttempts && (auditGate.pending || auditGate.issues.length)) return stop(auditGate.pending ? 'audit_parse_failed' : 'audit_unresolved');
       let action: ToolAction | undefined;
       let invalidAction = false;
       let actionProgress = false;
       let rawDecision: Record<string, unknown> | undefined;
       try {
-        rawDecision = await json('decide', { task: s.task, gaps: s.gaps.filter(gap => gap.blocking), claims: s.claims, permissions: s.permissions, draft: s.candidate, review: s.review, layoutReady: !!s.layout, sources: cache.discovered(), allowedActions: allowedActions(s, remaining()), observation, remaining: remaining(), programGate: canHandoff(s) });
+        rawDecision = await json('decide', { task: s.task, gaps: s.gaps.filter(gap => gap.blocking), claims: s.claims, permissions: s.permissions, draft: s.candidate, review: s.review, audit: currentAudit(), layoutReady: !!s.layout, sources: cache.discovered(), allowedActions: availableActions(), observation, remaining: remaining(), programGate: canHandoff(s) });
         used.decisions++;
       } catch (error) {
         if (signal.aborted || (error instanceof Error && error.name === 'AbortError') || (error instanceof Error && ['model_budget_exhausted', 'context_capacity', 'deadline_exceeded'].includes(error.message))) throw error;
@@ -506,7 +582,7 @@ export async function runEditorialController(options: ControllerOptions): Promis
         emit([{ type: 'agent_diagnostic_recorded', diagnostic: { owner: 'decide:scheduler', code: 'invalid_action', message: '模型动作不在 allowedActions 内，已由确定性调度器接管。', refs: [] } }]);
         observation = 'invalid_action';
       }
-      if (action && action.tool !== 'write' && !allowedActions(s, remaining()).includes(action.tool)) {
+      if (action && action.tool !== 'write' && !availableActions().includes(action.tool)) {
         toolResult(action.tool, 'rejected', 'invalid_or_unknown_action');
         // Re-reading a source the run already consumed is a harmless stale decision: hand it to the
         // deterministic scheduler. Other disallowed tools (for example repeated submit) keep the
@@ -526,8 +602,12 @@ export async function runEditorialController(options: ControllerOptions): Promis
       if (scheduled === 'ready') { const ready = finish(); if (ready) return ready; stalls++; if (stalls >= Math.max(1, config.maxNoProgress)) return stop('no_progress'); continue; }
       if (!scheduled) return stop('no_progress');
       action = scheduled;
+      if (auditNeedsReview() && action.tool !== 'audit') {
+        action = { tool: 'audit' };
+        observation = 'audit_review_required';
+      }
       const failedConstraints = failedConstraintIds();
-      const writeAllowed = allowedActions(s, remaining()).includes('write');
+      const writeAllowed = availableActions().includes('write');
       if (s.candidate && failedConstraints.length && writeAllowed && action.tool !== 'write') {
         action = { tool: 'write', instructions: '修复未满足的验收要求', repairCriterionIds: failedConstraints };
         observation = 'constraint_repair';
@@ -561,8 +641,8 @@ export async function runEditorialController(options: ControllerOptions): Promis
         if (feedback?.blocking.length) repairs.push('review:blocking');
         for (const issue of feedback?.issues ?? []) if (issue.severity === 'blocking') repairs.push('review:' + issue.category + ':' + [...issue.relatedIds].sort().join(','));
         const semantic = semanticState(s);
-        const key = hashText(stableJson({ claims:semantic.sortedSet(relevantClaims(s).map(c=>semantic.claim(c.id))), task: semantic.task, repairs: semantic.sortedSet(repairs.map(semantic.check)), failure: lastWriteFailure }));
-        if (!allowedActions(s, remaining()).includes('write')) {
+        const key = hashText(stableJson({ claims:semantic.sortedSet(relevantClaims(s).map(c=>semantic.claim(c.id))), task: semantic.task, draft: currentAudit() ? s.candidate?.contentHash : undefined, repairs: semantic.sortedSet(repairs.map(semantic.check)), audit: semantic.sortedSet((currentAudit()?.issues ?? []).map(issue => [issue.ruleId, issue.severity, issue.excerpt, issue.message])), failure: lastWriteFailure }));
+        if (!availableActions().includes('write')) {
           toolResult('write', 'rejected', used.writes >= config.writes ? 'write_budget_exhausted' : 'blocking_gaps');
           if (s.candidate && used.writes >= config.writes && !openGaps(s).length) {
             markConstraintBudgetExhausted();
@@ -577,7 +657,7 @@ export async function runEditorialController(options: ControllerOptions): Promis
           const ready = await runDeterministicPipeline(); if (ready) return ready;
         } else {
           writeKeys.add(key); used.writes++; const draftOptions = { id: 'candidate', revision: (s.candidate?.revision ?? 0) + 1, claims: s.claims };
-          let rawDraft = await ask('write', buildWriterContext({...s,review:feedback}, repairs, {instructions:action.instructions,invalidArtifact:!!lastWriteFailure}) as unknown as Record<string, unknown>);
+          let rawDraft = await ask('write', buildWriterContext({...s,review:feedback}, repairs, {instructions:action.instructions,invalidArtifact:!!lastWriteFailure,auditIssues:currentAudit()?.issues}) as unknown as Record<string, unknown>);
           let parsed = parseDraftArtifact(rawDraft, draftOptions);
           const syntaxInvalid = (value: string): boolean => { if (!/^[{`]/.test(value.trim())) return false; try { parseJsonObject(value); return false; } catch { return true; } };
           const recordWriteArtifact = () => mutateLastModelCall('write', parsed.artifact ? { result: 'ok', acceptedCount: 1, quarantinedCount: 0, errorCodes: [] } : syntaxInvalid(rawDraft) ? { result: 'syntax_error', acceptedCount: 0, quarantinedCount: 1, errorCodes: ['invalid_json'] } : { result: 'schema_error', acceptedCount: 0, quarantinedCount: 1, errorCodes: ['artifact_invalid'] });
@@ -619,7 +699,8 @@ export async function runEditorialController(options: ControllerOptions): Promis
           }
           else { lastWriteFailure = ''; repairReview=undefined; contentHistory.add(parsed.artifact.contentHash); emit([{ type: 'candidate_updated', artifact: parsed.artifact }]); actionProgress = true; toolResult('write', 'progress', 'candidate_updated'); }
         }
-      } else if (action.tool === 'review') await review();
+      } else if (action.tool === 'audit') actionProgress = await audit();
+      else if (action.tool === 'review') await review();
       else if (action.tool === 'layout') actionProgress = !!layout(action.themeId);
       else { const ready = finish(); if (ready) return ready; toolResult('submit', 'rejected', 'delivery_gate_blocked'); }
       updateGaps(); const fingerprint = qualityFingerprint(s),quality=qualityMarks(s);
@@ -649,5 +730,9 @@ export async function runEditorialController(options: ControllerOptions): Promis
       : message.startsWith('fixture_error:') ? message : failure.code;
     const failed = failure.class === 'external' || message.startsWith('fixture_error:');
     return stop(legacyCode, failed, failure);
-  } finally { clearTimeout(timer); options.signal.removeEventListener('abort', parentAbort); }
+  } finally {
+    clearTimeout(timer);
+    options.signal.removeEventListener('abort', parentAbort);
+    await agentRunWrite;
+  }
 }

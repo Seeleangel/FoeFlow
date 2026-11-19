@@ -3,6 +3,7 @@
  * EditorialSession schema and controller keep running untouched until step 2.
  */
 import { runtimeChecks } from './editorialTypes';
+import type { AuditUsage } from '@/types';
 import type {
   Confirmation, Diagnostics as DiagnosticV2, DraftArtifact, EditorialNote, EvidenceRecord, EvidenceRef,
   FactClaim, FactSelector, GateReport, Hash, HumanVerification, Id, InputKey, LayoutStamp, LegacySnapshot,
@@ -64,7 +65,10 @@ export interface StopRecord {
 }
 
 export type ModelCallResult = 'ok' | 'transport_error' | 'syntax_error' | 'schema_error' | 'semantic_error';
-export interface ModelCallRecord {
+export interface ModelCallMetadata {
+  usage?: AuditUsage | null; latencyMs?: number; modelName?: string; responseModelName?: string | null;
+}
+export interface ModelCallRecord extends ModelCallMetadata {
   callId: Id; stage: string; attempt: number; contractVersion: string; startedAt: string; endedAt: string;
   result: ModelCallResult; acceptedCount: number; quarantinedCount: number; errorCodes: string[];
 }
@@ -99,7 +103,7 @@ export interface EditorialSessionV3 {
   legacy?: LegacySnapshot; selectedOutput?: 'candidate' | 'committed' | 'legacy';
 }
 
-const { str, id, num, bool, en, opt, arr, obj, schema, refs, ids, evidence, scope, alignment, claim, permission, selector, task, note, draft, inputKey, gate, review, layout, confirmation, human, receipt, diagnostic } = runtimeChecks;
+const { str, id, num, bool, en, opt, arr, obj, union, schema, refs, ids, evidence, scope, alignment, claim, permission, selector, task, note, draft, inputKey, gate, review, layout, confirmation, human, receipt, diagnostic } = runtimeChecks;
 
 const phase = en(...EDITORIAL_PHASES_V3);
 const gapClass = en('fact', 'constraint', 'authorization', 'internal');
@@ -118,7 +122,7 @@ const gapV2 = obj({ id, gapClass, askable: bool, owner: gapOwner, state: gapStat
 const questionOption = obj({ id, label: id, isDefaultAffirmative: opt(bool), choice: opt(en('supply', 'omit', 'grant', 'deny')) });
 const questionItem = obj({ gapId: id, gapClass, subject: id, requested: id, why: id, expected: en('free_text', 'choice', 'authorization'), options: opt(arr(questionOption)), answerSlot: id });
 const questionBatch = obj({ id, createdAtMessageId: id, gapIds: ids, items: arr(questionItem), status: en('active', 'answered', 'partially_answered', 'superseded', 'cancelled'), answeredByMessageId: opt(id), remainingGapIds: opt(ids), intake: opt(bool), reasonCode: opt(id), understood: opt(arr(str)) });
-const modelCall = obj({ callId: id, stage: id, attempt: num, contractVersion: id, startedAt: str, endedAt: str, result: modelResult, acceptedCount: num, quarantinedCount: num, errorCodes: arr(str) });
+const modelCall = obj({ callId: id, stage: id, attempt: num, contractVersion: id, startedAt: str, endedAt: str, result: modelResult, acceptedCount: num, quarantinedCount: num, errorCodes: arr(str), usage: opt(union(obj({ promptTokens: union(num, en(null)), completionTokens: union(num, en(null)), totalTokens: union(num, en(null)) }), en(null))), latencyMs: opt(num), modelName: opt(str), responseModelName: opt(union(str, en(null))) });
 const stopFields = (v: unknown) => v === undefined || !!v && typeof v === 'object' && !Array.isArray(v) && Object.values(v).every(value => typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean');
 const stopRecord = obj({ code: id, class: stopClass, stage: opt(id), retryable: bool, headline: id, detail: str, fields: opt(stopFields), actions: arr(stopAction), traceId: id, preserved: obj({ candidateRevision: opt(num), committedRevision: opt(num), inputKey: opt(inputKey) }) });
 const runReport = obj({ runId: id, startedAt: str, endedAt: str, outcome: en('needs_editor', 'ready', 'stopped', 'cancelled'), stop: opt(stopRecord), modelCalls: arr(modelCall), agentDiagnostics: arr(diagnostic) });

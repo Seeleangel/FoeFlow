@@ -1,8 +1,30 @@
 import { currentWebWorkspace } from './webWorkspace';
-import { fetch as tauriFetch } from '@tauri-apps/plugin-http';
 import { loadSettings } from './settingsStorage';
 import { isWebApp } from './platform';
-import type { AppSettings } from '@/types';
+import type { AppSettings, AuditUsage } from '@/types';
+
+export interface LLMResponse {
+  content: string;
+  usage: AuditUsage | null;
+  latencyMs: number;
+  modelName: string;
+  responseModelName: string | null;
+}
+
+interface APIUsage {
+  prompt_tokens?: number;
+  completion_tokens?: number;
+  total_tokens?: number;
+}
+
+function readUsage(usage?: APIUsage): AuditUsage | null {
+  if (!usage) return null;
+  return {
+    promptTokens: typeof usage.prompt_tokens === 'number' ? usage.prompt_tokens : null,
+    completionTokens: typeof usage.completion_tokens === 'number' ? usage.completion_tokens : null,
+    totalTokens: typeof usage.total_tokens === 'number' ? usage.total_tokens : null,
+  };
+}
 
 export interface ChatMessage {
   role: 'system' | 'user' | 'assistant';
@@ -18,10 +40,6 @@ function webModelRequestUrl(endpoint: URL): string {
   return path ? import.meta.env.BASE_URL + '_model' + path : endpoint.href;
 }
 
-function isTauriEnv(): boolean {
-  return typeof window !== 'undefined' && !!((window as unknown) as Record<string, unknown>).__TAURI_INTERNALS__;
-}
-
 async function proxyFetch(
   url: string,
   options: { method: string; headers: Record<string, string>; body: string },
@@ -33,9 +51,6 @@ async function proxyFetch(
   if (signal?.aborted) controller.abort();
   const timeout = setTimeout(abort, API_TIMEOUT_MS);
   try {
-    // Select once before sending. Retrying a timed-out POST via another adapter can
-    // generate duplicate paid requests while the original is still running.
-    const adapter = isTauriEnv() ? tauriFetch : fetch;
     let requestUrl = url;
     if (isWebApp) {
       const endpoint = new URL(url);
@@ -44,7 +59,7 @@ async function proxyFetch(
       }
       requestUrl = webModelRequestUrl(endpoint);
     }
-    const response = await adapter(requestUrl, {
+    const response = await fetch(requestUrl, {
       ...options, signal: controller.signal,
       ...(isWebApp ? {
         credentials: requestUrl.startsWith('/') ? 'same-origin' as const : 'omit' as const,
@@ -71,25 +86,30 @@ async function proxyFetch(
 export async function callSchoolLLM(
   messages: ChatMessage[], temperature?: number, maxTokens?: number, signal?: AbortSignal,
   configuration?: Pick<AppSettings, 'apiUrl' | 'apiKey' | 'modelName'>,
-): Promise<string> {
+): Promise<LLMResponse> {
   if (signal?.aborted) throw new DOMException('任务已停止', 'AbortError');
   const settings = configuration ?? await loadSettings();
   if (signal?.aborted) throw new DOMException('任务已停止', 'AbortError');
   if (!settings.apiUrl || !settings.apiKey) {
     throw new Error('API 配置不完整，请先在设置中填写');
   }
+  const modelName = settings.modelName || 'default';
   const body: Record<string, unknown> = {
-    model: settings.modelName || 'default', messages, temperature: temperature ?? 0.2,
+    model: modelName, messages, temperature: temperature ?? 0.2,
   };
   if (maxTokens) body.max_tokens = maxTokens;
+  const startedAt = Date.now();
   const response = await proxyFetch(settings.apiUrl, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${settings.apiKey}` },
     body: JSON.stringify(body),
   }, signal);
+  const latencyMs = Date.now() - startedAt;
   if (response.status !== 200) throw new Error(`API 请求失败：${response.status}`);
   const data = JSON.parse(response.body) as {
     choices?: Array<{ message?: { content?: string }; finish_reason?: string }>;
+    model?: string;
+    usage?: APIUsage;
     error?: { message?: string };
   };
   if (data.error?.message) throw new Error(`API 错误：${data.error.message}`);
@@ -98,7 +118,7 @@ export async function callSchoolLLM(
   if (choice?.finish_reason === 'content_filter') throw new Error('模型未能返回内容，请调整素材后重试');
   const content = choice?.message?.content;
   if (typeof content !== 'string' || !content.trim()) throw new Error('模型返回了空内容，请重试');
-  return content;
+  return { content, usage: readUsage(data.usage), latencyMs, modelName, responseModelName: data.model ?? null };
 }
 
 import { loadPromptTemplates, applyPromptTemplate } from './promptStorage';
@@ -118,12 +138,12 @@ const RULE_DESCRIPTIONS: Record<string, string> = {
   structure_clarity: '结构清晰度',
 };
 
-export async function buildAuditPrompt(text: string, enabledRules: string[]): Promise<string> {
-  const templates = await loadPromptTemplates();
+export async function buildAuditPrompt(text: string, enabledRules: string[], promptTemplate?: string): Promise<string> {
+  const auditPrompt = promptTemplate ?? (await loadPromptTemplates()).auditPrompt;
   const rulesText = enabledRules
-    .map((r) => RULE_DESCRIPTIONS[r] ?? r)
+    .map((r) => RULE_DESCRIPTIONS[r] ? `${r}：${RULE_DESCRIPTIONS[r]}` : r)
     .join('\n- ');
-  return applyPromptTemplate(templates.auditPrompt, {
+  return applyPromptTemplate(auditPrompt, {
     year: String(new Date().getFullYear()),
     enabledRules: '- ' + rulesText,
     text,
@@ -174,14 +194,14 @@ export async function buildCoCreationPrompt(
 export async function callSchoolLLMWithImage(
   textPrompt: string,
   base64Image: string
-): Promise<string> {
+): Promise<LLMResponse> {
   return callSchoolLLMWithImages(textPrompt, [base64Image]);
 }
 
 export async function callSchoolLLMWithImages(
   textPrompt: string,
   base64Images: string[]
-): Promise<string> {
+): Promise<LLMResponse> {
   const settings = await loadSettings();
   if (!settings.apiUrl || !settings.apiKey) {
     throw new Error('API 配置不完整，请先在设置中填写');
@@ -192,8 +212,9 @@ export async function callSchoolLLMWithImages(
     image_url: { url: `data:image/png;base64,${base64}` },
   }));
 
+  const modelName = settings.modelName || 'default';
   const requestBody = JSON.stringify({
-    model: settings.modelName || 'default',
+    model: modelName,
     messages: [
       {
         role: 'user',
@@ -210,11 +231,13 @@ export async function callSchoolLLMWithImages(
     Authorization: `Bearer ${settings.apiKey}`,
   };
 
+  const startedAt = Date.now();
   const response = await proxyFetch(settings.apiUrl, {
     method: 'POST',
     headers: requestHeaders,
     body: requestBody,
   });
+  const latencyMs = Date.now() - startedAt;
 
   console.log('[callSchoolLLMWithImages] Response status:', response.status);
 
@@ -225,8 +248,11 @@ export async function callSchoolLLMWithImages(
 
   const data = JSON.parse(response.body) as {
     choices?: [{ message?: { content?: string } }];
+    model?: string;
+    usage?: APIUsage;
   };
-  return data.choices?.[0]?.message?.content ?? '';
+  const content = data.choices?.[0]?.message?.content ?? '';
+  return { content, usage: readUsage(data.usage), latencyMs, modelName, responseModelName: data.model ?? null };
 }
 
 export interface ImageGenerationResponse {

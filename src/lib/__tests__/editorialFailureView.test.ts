@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { classifyFailure, deriveFailureView, stopFromBlockDiagnostic } from '../editorialFailure';
+import { classifyFailure, deriveFailureView, makeStopRecord, stopFromBlockDiagnostic } from '../editorialFailure';
 import type { Diagnostics } from '../editorialTypes';
 import { uiReady } from './editorialUiFixture';
 
@@ -45,6 +45,14 @@ describe('deriveFailureView (#3)', () => {
     const view = deriveFailureView(session);
     expect(view.stop).toBeUndefined();
     expect(view.diagnostics.map(diagnostic => diagnostic.code)).toEqual(['invalid_reference']);
+  });
+
+  it('keeps audit stop codes and distinct UI headlines in the failure card', () => {
+    for (const [code, headline] of [['audit_unresolved', '高危审核问题仍未修复'], ['audit_parse_failed', '审核结果格式异常，暂不能交付']] as const) {
+      const session = uiReady();
+      session.lastRun = { runId: 'r', startedAt: '', endedAt: '', outcome: 'stopped', stop: makeStopRecord(session, classifyFailure(code, 'audit')), modelCalls: [], agentDiagnostics: [] };
+      expect(deriveFailureView(session).stop).toMatchObject({ code, headline });
+    }
   });
 
   it('builds the trace id from session, owner and code', () => {

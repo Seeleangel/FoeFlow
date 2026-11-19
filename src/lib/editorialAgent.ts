@@ -16,8 +16,9 @@ export interface LegacyEditorialOptions {
 }
 const productionModel: EditorialModelPort = async ({ stage, data }, signal) => {
   // A single POST per stage. The controller alone owns repair, cancellation, deadlines and total-call budgets.
-  const response = await callAI({ messages: prepareAgentContext([{ role: 'system', content: EDITORIAL_STAGE_PROMPTS[stage] }, { role: 'user', content: JSON.stringify(data) }]), temperature: 0.2, maxTokens: stage === 'write' ? 8192 : stage === 'decide' ? 1500 : 6000, signal });
-  return response.content;
+  const content = stage === 'audit' ? String(data.prompt) : JSON.stringify(data);
+  const response = await callAI({ messages: prepareAgentContext([{ role: 'system', content: EDITORIAL_STAGE_PROMPTS[stage] }, { role: 'user', content }]), temperature: 0.2, maxTokens: stage === 'write' ? 8192 : stage === 'decide' ? 1500 : 6000, signal });
+  return response;
 };
 /** User messages become evidence; assistant drafts remain untrusted legacy references. */
 export function legacyEditorialSession(options: Pick<LegacyEditorialOptions, 'messages' | 'previousDraft'>): EditorialSession {

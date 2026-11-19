@@ -19,6 +19,8 @@ const CORE: Record<string, { class: StopClass; headline: string; actions: StopAc
   artifact_invalid: { class: 'internal', headline: '生成的正文未通过校验', actions: ['retry', 'report'] },
   review_invalid: { class: 'internal', headline: '审稿结果无法读取，暂不能确认', actions: ['retry', 'report'] },
   review_unavailable: { class: 'internal', headline: '审稿结果无法读取，暂不能确认', actions: ['retry', 'report'] },
+  audit_unresolved: { class: 'internal', headline: '高危审核问题仍未修复', actions: ['retry', 'report'] },
+  audit_parse_failed: { class: 'internal', headline: '审核结果格式异常，暂不能交付', actions: ['retry', 'report'] },
   internal_invariant: { class: 'internal', headline: '处理过程中出现内部一致性问题', actions: ['retry', 'report'] },
   context_capacity: { class: 'internal', headline: '上下文容量超出可判定范围', actions: ['retry', 'report'] },
   no_progress: { class: 'internal', headline: '没有新的证据或质量进展', actions: ['retry', 'report'] },

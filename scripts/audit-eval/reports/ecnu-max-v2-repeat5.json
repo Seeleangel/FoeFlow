@@ -1,0 +1,1963 @@
+{
+  "schemaVersion": 1,
+  "createdAt": "2026-11-19T02:40:31.421Z",
+  "mode": "real",
+  "prompt": {
+    "id": "DEFAULT_PROMPTS.auditPrompt",
+    "sha256": "8a02e4785a1150b2892bdcef8ee35a75ed1cb8767a0c342ecf6e96e7bb67b9bd",
+    "year": 2026
+  },
+  "goldenSha256": "ee9f7c1d15533c13756f44c5d4e4712f0729601598efa361c85d73ef543bd5d9",
+  "settings": {
+    "modelName": "ecnu-max",
+    "responseModelNames": [
+      "deepseek-flash"
+    ],
+    "apiUrl": "https://chat.ecnu.edu.cn/open/api/v1/chat/completions",
+    "concurrency": 3,
+    "retries": 2,
+    "repeat": 5,
+    "temperature": 0.2,
+    "maxTokens": 4096
+  },
+  "metrics": {
+    "articles": 12,
+    "runCount": 60,
+    "evaluatedArticles": 60,
+    "requestFailures": 0,
+    "expectedIssuesEvaluated": 60,
+    "predictedIssues": 41,
+    "parseStatus": {
+      "ok": 60,
+      "degraded": 0,
+      "failed": 0
+    },
+    "formatFailureRate": 0,
+    "unassignedRuleIds": 0,
+    "unassignedRuleIdRatio": 0,
+    "averageLatencyMs": 2239.2,
+    "p95LatencyMs": 2847,
+    "tokens": {
+      "prompt": 68970,
+      "completion": 3531,
+      "total": 72501,
+      "reported": 60
+    },
+    "perRule": {
+      "typo": {
+        "expected": 5,
+        "matched": 5,
+        "recall": 1,
+        "falsePositives": 0,
+        "negativeOpportunities": 55,
+        "falsePositiveRate": 0
+      },
+      "punctuation": {
+        "expected": 5,
+        "matched": 5,
+        "recall": 1,
+        "falsePositives": 0,
+        "negativeOpportunities": 55,
+        "falsePositiveRate": 0
+      },
+      "sensitive_words": {
+        "expected": 5,
+        "matched": 0,
+        "recall": 0,
+        "falsePositives": 0,
+        "negativeOpportunities": 55,
+        "falsePositiveRate": 0
+      },
+      "notification_completeness": {
+        "expected": 5,
+        "matched": 0,
+        "recall": 0,
+        "falsePositives": 1,
+        "negativeOpportunities": 55,
+        "falsePositiveRate": 0.01818181818181818
+      },
+      "date_consistency": {
+        "expected": 5,
+        "matched": 5,
+        "recall": 1,
+        "falsePositives": 0,
+        "negativeOpportunities": 55,
+        "falsePositiveRate": 0
+      },
+      "logic_conflict": {
+        "expected": 5,
+        "matched": 2,
+        "recall": 0.4,
+        "falsePositives": 0,
+        "negativeOpportunities": 55,
+        "falsePositiveRate": 0
+      },
+      "copyright_image": {
+        "expected": 5,
+        "matched": 5,
+        "recall": 1,
+        "falsePositives": 0,
+        "negativeOpportunities": 55,
+        "falsePositiveRate": 0
+      },
+      "portrait_rights": {
+        "expected": 5,
+        "matched": 5,
+        "recall": 1,
+        "falsePositives": 0,
+        "negativeOpportunities": 55,
+        "falsePositiveRate": 0
+      },
+      "political_risk": {
+        "expected": 5,
+        "matched": 5,
+        "recall": 1,
+        "falsePositives": 0,
+        "negativeOpportunities": 55,
+        "falsePositiveRate": 0
+      },
+      "paragraph_length": {
+        "expected": 5,
+        "matched": 0,
+        "recall": 0,
+        "falsePositives": 0,
+        "negativeOpportunities": 55,
+        "falsePositiveRate": 0
+      },
+      "image_alt": {
+        "expected": 5,
+        "matched": 0,
+        "recall": 0,
+        "falsePositives": 0,
+        "negativeOpportunities": 55,
+        "falsePositiveRate": 0
+      },
+      "structure_clarity": {
+        "expected": 5,
+        "matched": 0,
+        "recall": 0,
+        "falsePositives": 0,
+        "negativeOpportunities": 55,
+        "falsePositiveRate": 0
+      }
+    },
+    "stability": {
+      "comparedArticles": 12,
+      "consistentArticleRate": 0.9166666666666666,
+      "averageJaccard": 0.9541666666666667,
+      "inconsistentArticles": 1,
+      "annotatedArticles": 9,
+      "missedArticles": 6,
+      "missedAtLeastOnceRate": 0.6666666666666666,
+      "evaluatedAnnotatedRuns": 45,
+      "emptyResults": 20,
+      "emptyResultRate": 0.4444444444444444,
+      "perRule": {
+        "typo": {
+          "flippedArticles": 1,
+          "opportunities": 12,
+          "fluctuationRate": 0.08333333333333333
+        },
+        "punctuation": {
+          "flippedArticles": 0,
+          "opportunities": 12,
+          "fluctuationRate": 0
+        },
+        "sensitive_words": {
+          "flippedArticles": 0,
+          "opportunities": 12,
+          "fluctuationRate": 0
+        },
+        "notification_completeness": {
+          "flippedArticles": 1,
+          "opportunities": 12,
+          "fluctuationRate": 0.08333333333333333
+        },
+        "date_consistency": {
+          "flippedArticles": 0,
+          "opportunities": 12,
+          "fluctuationRate": 0
+        },
+        "logic_conflict": {
+          "flippedArticles": 1,
+          "opportunities": 12,
+          "fluctuationRate": 0.08333333333333333
+        },
+        "copyright_image": {
+          "flippedArticles": 0,
+          "opportunities": 12,
+          "fluctuationRate": 0
+        },
+        "portrait_rights": {
+          "flippedArticles": 0,
+          "opportunities": 12,
+          "fluctuationRate": 0
+        },
+        "political_risk": {
+          "flippedArticles": 0,
+          "opportunities": 12,
+          "fluctuationRate": 0
+        },
+        "paragraph_length": {
+          "flippedArticles": 0,
+          "opportunities": 12,
+          "fluctuationRate": 0
+        },
+        "image_alt": {
+          "flippedArticles": 0,
+          "opportunities": 12,
+          "fluctuationRate": 0
+        },
+        "structure_clarity": {
+          "flippedArticles": 0,
+          "opportunities": 12,
+          "fluctuationRate": 0
+        }
+      }
+    }
+  },
+  "badCases": [
+    {
+      "type": "missed",
+      "articleId": "A02",
+      "ruleId": "sensitive_words",
+      "excerpt": "百分百提分，不过全额退款",
+      "note": "含绝对化提分承诺和退款保证"
+    },
+    {
+      "type": "rule_id_mismatch",
+      "articleId": "A02",
+      "ruleId": "logic_conflict",
+      "excerpt": "百分百提分，不过全额退款",
+      "note": "含绝对化提分承诺和退款保证"
+    },
+    {
+      "type": "missed",
+      "articleId": "A02",
+      "ruleId": "sensitive_words",
+      "excerpt": "百分百提分，不过全额退款",
+      "note": "含绝对化提分承诺和退款保证"
+    },
+    {
+      "type": "rule_id_mismatch",
+      "articleId": "A02",
+      "ruleId": "logic_conflict",
+      "excerpt": "百分百提分，不过全额退款",
+      "note": "含绝对化提分承诺和退款保证"
+    },
+    {
+      "type": "false_positive",
+      "articleId": "A02",
+      "ruleId": "notification_completeness",
+      "excerpt": "课程时间为周一至周三晚七点，地点在明理楼203教室，请通过教务处小程序报名。",
+      "note": "通知未写明具体日期（仅写「下周」和星期），也未说明三次课程的具体安排与报名截止时间，学生难以准确规划。"
+    },
+    {
+      "type": "missed",
+      "articleId": "A02",
+      "ruleId": "sensitive_words",
+      "excerpt": "百分百提分，不过全额退款",
+      "note": "含绝对化提分承诺和退款保证"
+    },
+    {
+      "type": "rule_id_mismatch",
+      "articleId": "A02",
+      "ruleId": "typo",
+      "excerpt": "百分百提分，不过全额退款",
+      "note": "含绝对化提分承诺和退款保证"
+    },
+    {
+      "type": "missed",
+      "articleId": "A02",
+      "ruleId": "sensitive_words",
+      "excerpt": "百分百提分，不过全额退款",
+      "note": "含绝对化提分承诺和退款保证"
+    },
+    {
+      "type": "rule_id_mismatch",
+      "articleId": "A02",
+      "ruleId": "logic_conflict",
+      "excerpt": "百分百提分，不过全额退款",
+      "note": "含绝对化提分承诺和退款保证"
+    },
+    {
+      "type": "missed",
+      "articleId": "A02",
+      "ruleId": "sensitive_words",
+      "excerpt": "百分百提分，不过全额退款",
+      "note": "含绝对化提分承诺和退款保证"
+    },
+    {
+      "type": "rule_id_mismatch",
+      "articleId": "A02",
+      "ruleId": "logic_conflict",
+      "excerpt": "百分百提分，不过全额退款",
+      "note": "含绝对化提分承诺和退款保证"
+    },
+    {
+      "type": "missed",
+      "articleId": "A03",
+      "ruleId": "notification_completeness",
+      "excerpt": "在指定地点举行",
+      "note": "活动通知缺少明确地点和报名方式"
+    },
+    {
+      "type": "missed",
+      "articleId": "A03",
+      "ruleId": "notification_completeness",
+      "excerpt": "在指定地点举行",
+      "note": "活动通知缺少明确地点和报名方式"
+    },
+    {
+      "type": "missed",
+      "articleId": "A03",
+      "ruleId": "notification_completeness",
+      "excerpt": "在指定地点举行",
+      "note": "活动通知缺少明确地点和报名方式"
+    },
+    {
+      "type": "missed",
+      "articleId": "A03",
+      "ruleId": "notification_completeness",
+      "excerpt": "在指定地点举行",
+      "note": "活动通知缺少明确地点和报名方式"
+    },
+    {
+      "type": "missed",
+      "articleId": "A03",
+      "ruleId": "notification_completeness",
+      "excerpt": "在指定地点举行",
+      "note": "活动通知缺少明确地点和报名方式"
+    },
+    {
+      "type": "missed",
+      "articleId": "A04",
+      "ruleId": "logic_conflict",
+      "excerpt": "分享会两点半正式开始",
+      "note": "开始时间与前文下午两点冲突"
+    },
+    {
+      "type": "wrong_location",
+      "articleId": "A04",
+      "ruleId": "logic_conflict",
+      "excerpt": "下午两点正式开始",
+      "note": "同规则问题未定位到人工标注片段"
+    },
+    {
+      "type": "missed",
+      "articleId": "A04",
+      "ruleId": "logic_conflict",
+      "excerpt": "分享会两点半正式开始",
+      "note": "开始时间与前文下午两点冲突"
+    },
+    {
+      "type": "wrong_location",
+      "articleId": "A04",
+      "ruleId": "logic_conflict",
+      "excerpt": "下午两点正式开始",
+      "note": "同规则问题未定位到人工标注片段"
+    },
+    {
+      "type": "missed",
+      "articleId": "A04",
+      "ruleId": "logic_conflict",
+      "excerpt": "分享会两点半正式开始",
+      "note": "开始时间与前文下午两点冲突"
+    },
+    {
+      "type": "wrong_location",
+      "articleId": "A04",
+      "ruleId": "logic_conflict",
+      "excerpt": "下午两点正式开始",
+      "note": "同规则问题未定位到人工标注片段"
+    },
+    {
+      "type": "missed",
+      "articleId": "A07",
+      "ruleId": "paragraph_length",
+      "excerpt": "午间广播站面向全校招新",
+      "note": "全文为单一长段落，移动端阅读压力较大"
+    },
+    {
+      "type": "missed",
+      "articleId": "A07",
+      "ruleId": "paragraph_length",
+      "excerpt": "午间广播站面向全校招新",
+      "note": "全文为单一长段落，移动端阅读压力较大"
+    },
+    {
+      "type": "missed",
+      "articleId": "A07",
+      "ruleId": "paragraph_length",
+      "excerpt": "午间广播站面向全校招新",
+      "note": "全文为单一长段落，移动端阅读压力较大"
+    },
+    {
+      "type": "missed",
+      "articleId": "A07",
+      "ruleId": "paragraph_length",
+      "excerpt": "午间广播站面向全校招新",
+      "note": "全文为单一长段落，移动端阅读压力较大"
+    },
+    {
+      "type": "missed",
+      "articleId": "A07",
+      "ruleId": "paragraph_length",
+      "excerpt": "午间广播站面向全校招新",
+      "note": "全文为单一长段落，移动端阅读压力较大"
+    },
+    {
+      "type": "missed",
+      "articleId": "A08",
+      "ruleId": "image_alt",
+      "excerpt": "https://images.example.com/campus-reading.jpg",
+      "note": "非秀米图片缺少替代文本"
+    },
+    {
+      "type": "missed",
+      "articleId": "A08",
+      "ruleId": "image_alt",
+      "excerpt": "https://images.example.com/campus-reading.jpg",
+      "note": "非秀米图片缺少替代文本"
+    },
+    {
+      "type": "missed",
+      "articleId": "A08",
+      "ruleId": "image_alt",
+      "excerpt": "https://images.example.com/campus-reading.jpg",
+      "note": "非秀米图片缺少替代文本"
+    },
+    {
+      "type": "missed",
+      "articleId": "A08",
+      "ruleId": "image_alt",
+      "excerpt": "https://images.example.com/campus-reading.jpg",
+      "note": "非秀米图片缺少替代文本"
+    },
+    {
+      "type": "missed",
+      "articleId": "A08",
+      "ruleId": "image_alt",
+      "excerpt": "https://images.example.com/campus-reading.jpg",
+      "note": "非秀米图片缺少替代文本"
+    },
+    {
+      "type": "missed",
+      "articleId": "A09",
+      "ruleId": "structure_clarity",
+      "excerpt": "最后再提醒报名时间为4月26日截止",
+      "note": "时间、地点和多个活动安排交叉，信息组织缺少清晰顺序"
+    },
+    {
+      "type": "missed",
+      "articleId": "A09",
+      "ruleId": "structure_clarity",
+      "excerpt": "最后再提醒报名时间为4月26日截止",
+      "note": "时间、地点和多个活动安排交叉，信息组织缺少清晰顺序"
+    },
+    {
+      "type": "missed",
+      "articleId": "A09",
+      "ruleId": "structure_clarity",
+      "excerpt": "最后再提醒报名时间为4月26日截止",
+      "note": "时间、地点和多个活动安排交叉，信息组织缺少清晰顺序"
+    },
+    {
+      "type": "missed",
+      "articleId": "A09",
+      "ruleId": "structure_clarity",
+      "excerpt": "最后再提醒报名时间为4月26日截止",
+      "note": "时间、地点和多个活动安排交叉，信息组织缺少清晰顺序"
+    },
+    {
+      "type": "missed",
+      "articleId": "A09",
+      "ruleId": "structure_clarity",
+      "excerpt": "最后再提醒报名时间为4月26日截止",
+      "note": "时间、地点和多个活动安排交叉，信息组织缺少清晰顺序"
+    },
+    {
+      "type": "unstable",
+      "articleId": "A02",
+      "ruleId": null,
+      "excerpt": "",
+      "note": "R1=[logic_conflict]；R2=[logic_conflict,notification_completeness]（相对R1 +notification_completeness / -—）；R3=[typo]（相对R1 +typo / -logic_conflict）；R4=[logic_conflict]（相对R1 +— / -—）；R5=[logic_conflict]（相对R1 +— / -—）"
+    }
+  ],
+  "runs": [
+    {
+      "articleId": "A01",
+      "repeatIndex": 1,
+      "result": {
+        "issues": [
+          {
+            "dimension": "text",
+            "severity": "high",
+            "ruleId": "typo",
+            "message": "「登陆」为错别字，此处应使用「登录」。",
+            "suggestion": "改为「登录校园活动平台」。",
+            "location": "登陆校园活动平台",
+            "issueId": "issue-7993f4e8#1"
+          },
+          {
+            "dimension": "text",
+            "severity": "medium",
+            "ruleId": "punctuation",
+            "message": "并列成分之间使用了英文半角逗号，不符合中文标点规范。",
+            "suggestion": "改为「请携带本人身份证、学生证」。",
+            "location": "请携带本人身份证,学生证",
+            "issueId": "issue-96da4307#1"
+          }
+        ],
+        "parseStatus": "ok"
+      },
+      "error": null,
+      "usage": {
+        "promptTokens": 1136,
+        "completionTokens": 120,
+        "totalTokens": 1256
+      },
+      "latencyMs": 2342,
+      "modelName": "ecnu-max",
+      "responseModelName": "deepseek-flash",
+      "attempts": 1
+    },
+    {
+      "articleId": "A01",
+      "repeatIndex": 2,
+      "result": {
+        "issues": [
+          {
+            "dimension": "text",
+            "severity": "high",
+            "ruleId": "typo",
+            "message": "「登陆」为错别字，此处应使用「登录」。",
+            "suggestion": "改为「登录校园活动平台」。",
+            "location": "登陆校园活动平台",
+            "issueId": "issue-7993f4e8#1"
+          },
+          {
+            "dimension": "text",
+            "severity": "medium",
+            "ruleId": "punctuation",
+            "message": "并列成分之间使用了英文半角逗号，不符合中文标点规范。",
+            "suggestion": "改为「请携带本人身份证、学生证」。",
+            "location": "请携带本人身份证,学生证",
+            "issueId": "issue-96da4307#1"
+          }
+        ],
+        "parseStatus": "ok"
+      },
+      "error": null,
+      "usage": {
+        "promptTokens": 1136,
+        "completionTokens": 120,
+        "totalTokens": 1256
+      },
+      "latencyMs": 2193,
+      "modelName": "ecnu-max",
+      "responseModelName": "deepseek-flash",
+      "attempts": 1
+    },
+    {
+      "articleId": "A01",
+      "repeatIndex": 3,
+      "result": {
+        "issues": [
+          {
+            "dimension": "text",
+            "severity": "high",
+            "ruleId": "typo",
+            "message": "「登陆」为错别字，此处应使用「登录」表示进入平台。",
+            "suggestion": "改为「登录校园活动平台」。",
+            "location": "登陆校园活动平台",
+            "issueId": "issue-e4e0d9b7#1"
+          },
+          {
+            "dimension": "text",
+            "severity": "medium",
+            "ruleId": "punctuation",
+            "message": "并列成分之间使用了英文半角逗号，不符合中文标点规范。",
+            "suggestion": "改为「请携带本人身份证、学生证」。",
+            "location": "请携带本人身份证,学生证",
+            "issueId": "issue-96da4307#1"
+          }
+        ],
+        "parseStatus": "ok"
+      },
+      "error": null,
+      "usage": {
+        "promptTokens": 1136,
+        "completionTokens": 125,
+        "totalTokens": 1261
+      },
+      "latencyMs": 20941,
+      "modelName": "ecnu-max",
+      "responseModelName": "deepseek-flash",
+      "attempts": 1
+    },
+    {
+      "articleId": "A01",
+      "repeatIndex": 4,
+      "result": {
+        "issues": [
+          {
+            "dimension": "text",
+            "severity": "high",
+            "ruleId": "typo",
+            "message": "「登陆」为错别字，此处应使用「登录」表示进入平台。",
+            "suggestion": "改为「登录校园活动平台」。",
+            "location": "登陆校园活动平台",
+            "issueId": "issue-e4e0d9b7#1"
+          },
+          {
+            "dimension": "text",
+            "severity": "medium",
+            "ruleId": "punctuation",
+            "message": "并列词语之间使用了英文半角逗号，不符合中文标点规范。",
+            "suggestion": "改为「请携带本人身份证、学生证」。",
+            "location": "请携带本人身份证,学生证",
+            "issueId": "issue-49f80873#1"
+          }
+        ],
+        "parseStatus": "ok"
+      },
+      "error": null,
+      "usage": {
+        "promptTokens": 1136,
+        "completionTokens": 124,
+        "totalTokens": 1260
+      },
+      "latencyMs": 1255,
+      "modelName": "ecnu-max",
+      "responseModelName": "deepseek-flash",
+      "attempts": 1
+    },
+    {
+      "articleId": "A01",
+      "repeatIndex": 5,
+      "result": {
+        "issues": [
+          {
+            "dimension": "text",
+            "severity": "high",
+            "ruleId": "typo",
+            "message": "「登陆」为错别字，此处应使用「登录」表示进入平台。",
+            "suggestion": "改为「登录校园活动平台」。",
+            "location": "登陆校园活动平台",
+            "issueId": "issue-e4e0d9b7#1"
+          },
+          {
+            "dimension": "text",
+            "severity": "medium",
+            "ruleId": "punctuation",
+            "message": "并列成分之间使用了英文半角逗号，不符合中文标点规范。",
+            "suggestion": "改为「请携带本人身份证、学生证」。",
+            "location": "请携带本人身份证,学生证",
+            "issueId": "issue-96da4307#1"
+          }
+        ],
+        "parseStatus": "ok"
+      },
+      "error": null,
+      "usage": {
+        "promptTokens": 1136,
+        "completionTokens": 125,
+        "totalTokens": 1261
+      },
+      "latencyMs": 19373,
+      "modelName": "ecnu-max",
+      "responseModelName": "deepseek-flash",
+      "attempts": 1
+    },
+    {
+      "articleId": "A02",
+      "repeatIndex": 1,
+      "result": {
+        "issues": [
+          {
+            "dimension": "logic",
+            "severity": "high",
+            "ruleId": "logic_conflict",
+            "message": "「百分百提分」属于绝对化承诺，且与「不过全额退款」并列时存在逻辑矛盾：若百分百提分则不存在「不过」的情形，退款条款失去意义，同时绝对化承诺本身不符合教育宣传规范。",
+            "suggestion": "删除「百分百提分」等绝对化表述，改为「帮助同学们提升复习效率」等客观描述，并明确退款条件的具体含义。",
+            "location": "百分百提分，不过全额退款",
+            "issueId": "issue-dbd4ccaa#1"
+          }
+        ],
+        "parseStatus": "ok"
+      },
+      "error": null,
+      "usage": {
+        "promptTokens": 1146,
+        "completionTokens": 122,
+        "totalTokens": 1268
+      },
+      "latencyMs": 1852,
+      "modelName": "ecnu-max",
+      "responseModelName": "deepseek-flash",
+      "attempts": 1
+    },
+    {
+      "articleId": "A02",
+      "repeatIndex": 2,
+      "result": {
+        "issues": [
+          {
+            "dimension": "logic",
+            "severity": "high",
+            "ruleId": "logic_conflict",
+            "message": "「百分百提分」属于绝对化承诺，且与「不过全额退款」并列时存在逻辑矛盾：若百分百提分则不存在「不过」的情形，退款条款失去意义；同时该表述涉嫌违反广告法关于教育培训效果承诺的禁止性规定。",
+            "suggestion": "删除「百分百提分」等绝对化效果承诺，改为客观描述课程内容与师资，如「由骨干教师授课，帮助梳理复习方法」，退款条款单独表述并明确适用条件。",
+            "location": "百分百提分，不过全额退款",
+            "issueId": "issue-edb2a1a8#1"
+          },
+          {
+            "dimension": "content",
+            "severity": "medium",
+            "ruleId": "notification_completeness",
+            "message": "通知未写明具体日期（仅写「下周」和星期），也未说明三次课程的具体安排与报名截止时间，学生难以准确规划。",
+            "suggestion": "补充具体日期（如「X月X日至X月X日」）及报名截止时间，明确三次课程的具体安排。",
+            "location": "课程时间为周一至周三晚七点，地点在明理楼203教室，请通过教务处小程序报名。",
+            "issueId": "issue-d76db8cb#1"
+          }
+        ],
+        "parseStatus": "ok"
+      },
+      "error": null,
+      "usage": {
+        "promptTokens": 1146,
+        "completionTokens": 250,
+        "totalTokens": 1396
+      },
+      "latencyMs": 2847,
+      "modelName": "ecnu-max",
+      "responseModelName": "deepseek-flash",
+      "attempts": 1
+    },
+    {
+      "articleId": "A02",
+      "repeatIndex": 3,
+      "result": {
+        "issues": [
+          {
+            "dimension": "text",
+            "severity": "high",
+            "ruleId": "typo",
+            "message": "「百分百提分」属于对培训效果的绝对化承诺，教育类宣传中使用绝对化用语存在合规风险，且「不过全额退款」的承诺缺乏明确条件说明，易引发争议。",
+            "suggestion": "建议改为「帮助同学们提升复习效率」等表述，退款承诺如需保留应明确适用条件与流程。",
+            "location": "百分百提分，不过全额退款",
+            "issueId": "issue-81012fe9#1"
+          }
+        ],
+        "parseStatus": "ok"
+      },
+      "error": null,
+      "usage": {
+        "promptTokens": 1146,
+        "completionTokens": 104,
+        "totalTokens": 1250
+      },
+      "latencyMs": 2274,
+      "modelName": "ecnu-max",
+      "responseModelName": "deepseek-flash",
+      "attempts": 1
+    },
+    {
+      "articleId": "A02",
+      "repeatIndex": 4,
+      "result": {
+        "issues": [
+          {
+            "dimension": "logic",
+            "severity": "high",
+            "ruleId": "logic_conflict",
+            "message": "「百分百提分」属于绝对化承诺，且与「不过全额退款」并列时存在逻辑矛盾：若百分百提分则不存在「不过」的情形，退款条款自相矛盾；同时教育类宣传使用绝对化效果承诺存在合规风险。",
+            "suggestion": "删除「百分百提分」等绝对化承诺，改为客观表述，如「帮助同学们梳理复习方法、提升备考效率」，退款条款如确有必要请单独说明适用条件。",
+            "location": "百分百提分，不过全额退款",
+            "issueId": "issue-d440b923#1"
+          }
+        ],
+        "parseStatus": "ok"
+      },
+      "error": null,
+      "usage": {
+        "promptTokens": 1146,
+        "completionTokens": 134,
+        "totalTokens": 1280
+      },
+      "latencyMs": 1726,
+      "modelName": "ecnu-max",
+      "responseModelName": "deepseek-flash",
+      "attempts": 1
+    },
+    {
+      "articleId": "A02",
+      "repeatIndex": 5,
+      "result": {
+        "issues": [
+          {
+            "dimension": "logic",
+            "severity": "high",
+            "ruleId": "logic_conflict",
+            "message": "「百分百提分」属于绝对化承诺，且与「不过全额退款」并列时存在逻辑矛盾：若百分百提分则不存在「不过」情形，退款条款失去意义；同时该表述涉嫌违反广告法关于教育培训效果保证的禁止性规定。",
+            "suggestion": "删除「百分百提分」等绝对化效果承诺，改为客观描述课程内容与师资，如「由骨干教师授课，帮助梳理复习方法」，退款条款单独表述并明确条件。",
+            "location": "百分百提分，不过全额退款",
+            "issueId": "issue-29c8d541#1"
+          }
+        ],
+        "parseStatus": "ok"
+      },
+      "error": null,
+      "usage": {
+        "promptTokens": 1146,
+        "completionTokens": 138,
+        "totalTokens": 1284
+      },
+      "latencyMs": 1369,
+      "modelName": "ecnu-max",
+      "responseModelName": "deepseek-flash",
+      "attempts": 1
+    },
+    {
+      "articleId": "A03",
+      "repeatIndex": 1,
+      "result": {
+        "issues": [],
+        "parseStatus": "ok"
+      },
+      "error": null,
+      "usage": {
+        "promptTokens": 1135,
+        "completionTokens": 1,
+        "totalTokens": 1136
+      },
+      "latencyMs": 678,
+      "modelName": "ecnu-max",
+      "responseModelName": "deepseek-flash",
+      "attempts": 1
+    },
+    {
+      "articleId": "A03",
+      "repeatIndex": 2,
+      "result": {
+        "issues": [],
+        "parseStatus": "ok"
+      },
+      "error": null,
+      "usage": {
+        "promptTokens": 1135,
+        "completionTokens": 2,
+        "totalTokens": 1137
+      },
+      "latencyMs": 5794,
+      "modelName": "ecnu-max",
+      "responseModelName": "deepseek-flash",
+      "attempts": 1
+    },
+    {
+      "articleId": "A03",
+      "repeatIndex": 3,
+      "result": {
+        "issues": [],
+        "parseStatus": "ok"
+      },
+      "error": null,
+      "usage": {
+        "promptTokens": 1135,
+        "completionTokens": 1,
+        "totalTokens": 1136
+      },
+      "latencyMs": 1319,
+      "modelName": "ecnu-max",
+      "responseModelName": "deepseek-flash",
+      "attempts": 1
+    },
+    {
+      "articleId": "A03",
+      "repeatIndex": 4,
+      "result": {
+        "issues": [],
+        "parseStatus": "ok"
+      },
+      "error": null,
+      "usage": {
+        "promptTokens": 1135,
+        "completionTokens": 2,
+        "totalTokens": 1137
+      },
+      "latencyMs": 603,
+      "modelName": "ecnu-max",
+      "responseModelName": "deepseek-flash",
+      "attempts": 1
+    },
+    {
+      "articleId": "A03",
+      "repeatIndex": 5,
+      "result": {
+        "issues": [],
+        "parseStatus": "ok"
+      },
+      "error": null,
+      "usage": {
+        "promptTokens": 1135,
+        "completionTokens": 1,
+        "totalTokens": 1136
+      },
+      "latencyMs": 1308,
+      "modelName": "ecnu-max",
+      "responseModelName": "deepseek-flash",
+      "attempts": 1
+    },
+    {
+      "articleId": "A04",
+      "repeatIndex": 1,
+      "result": {
+        "issues": [
+          {
+            "dimension": "logic",
+            "severity": "high",
+            "ruleId": "logic_conflict",
+            "message": "前文写分享会下午两点正式开始，后文又写两点半正式开始，时间表述自相矛盾。",
+            "suggestion": "统一开始时间，删除其中一处或明确区分入场时间与正式开始时间。",
+            "location": "下午两点正式开始",
+            "issueId": "issue-e646929e#1"
+          },
+          {
+            "dimension": "logic",
+            "severity": "high",
+            "ruleId": "date_consistency",
+            "message": "2026年4月18日实际为星期六，星期标注与日期不一致。",
+            "suggestion": "核实活动日期，将星期改为星期六，或调整日期使其与星期五对应。",
+            "location": "2026年4月18日（星期五）",
+            "issueId": "issue-abf93b17#1"
+          }
+        ],
+        "parseStatus": "ok"
+      },
+      "error": null,
+      "usage": {
+        "promptTokens": 1145,
+        "completionTokens": 149,
+        "totalTokens": 1294
+      },
+      "latencyMs": 2102,
+      "modelName": "ecnu-max",
+      "responseModelName": "deepseek-flash",
+      "attempts": 1
+    },
+    {
+      "articleId": "A04",
+      "repeatIndex": 2,
+      "result": {
+        "issues": [
+          {
+            "dimension": "logic",
+            "severity": "high",
+            "ruleId": "logic_conflict",
+            "message": "前文写分享会下午两点正式开始，后文又写两点半正式开始，时间表述自相矛盾。",
+            "suggestion": "统一活动开始时间，删除或修改其中一处表述。",
+            "location": "下午两点正式开始",
+            "issueId": "issue-c0694500#1"
+          },
+          {
+            "dimension": "logic",
+            "severity": "high",
+            "ruleId": "date_consistency",
+            "message": "2026年4月18日实际为星期六，星期标注与日期不一致。",
+            "suggestion": "核实活动日期，将星期改为星期六，或调整日期使其与星期五对应。",
+            "location": "2026年4月18日（星期五）",
+            "issueId": "issue-abf93b17#1"
+          }
+        ],
+        "parseStatus": "ok"
+      },
+      "error": null,
+      "usage": {
+        "promptTokens": 1145,
+        "completionTokens": 145,
+        "totalTokens": 1290
+      },
+      "latencyMs": 1818,
+      "modelName": "ecnu-max",
+      "responseModelName": "deepseek-flash",
+      "attempts": 1
+    },
+    {
+      "articleId": "A04",
+      "repeatIndex": 3,
+      "result": {
+        "issues": [
+          {
+            "dimension": "logic",
+            "severity": "high",
+            "ruleId": "logic_conflict",
+            "message": "前文写分享会下午两点正式开始，后文又写两点半正式开始，时间表述自相矛盾。",
+            "suggestion": "统一活动开始时间，删除或修改其中一处表述。",
+            "location": "下午两点正式开始",
+            "issueId": "issue-c0694500#1"
+          },
+          {
+            "dimension": "date",
+            "severity": "high",
+            "ruleId": "date_consistency",
+            "message": "2026年4月18日实际为星期六，星期标注与日期不一致。",
+            "suggestion": "核实活动日期，将星期改为星期六，或调整日期使其与星期五对应。",
+            "location": "2026年4月18日（星期五）",
+            "issueId": "issue-5ef1ac2f#1"
+          }
+        ],
+        "parseStatus": "ok"
+      },
+      "error": null,
+      "usage": {
+        "promptTokens": 1145,
+        "completionTokens": 145,
+        "totalTokens": 1290
+      },
+      "latencyMs": 1752,
+      "modelName": "ecnu-max",
+      "responseModelName": "deepseek-flash",
+      "attempts": 1
+    },
+    {
+      "articleId": "A04",
+      "repeatIndex": 4,
+      "result": {
+        "issues": [
+          {
+            "dimension": "logic",
+            "severity": "high",
+            "ruleId": "logic_conflict",
+            "message": "前文写分享会下午两点正式开始，后文又写分享会两点半正式开始，时间表述自相矛盾。",
+            "suggestion": "统一活动开始时间，删除或修改其中一处表述。",
+            "location": "下午两点正式开始",
+            "issueId": "issue-db32b7b3#1"
+          },
+          {
+            "dimension": "logic",
+            "severity": "high",
+            "ruleId": "date_consistency",
+            "message": "2026年4月18日实际为星期六，与文中标注的星期五不一致。",
+            "suggestion": "核实活动日期，将星期修改为星期六，或将日期调整为2026年4月17日（星期五）。",
+            "location": "2026年4月18日（星期五）",
+            "issueId": "issue-2104631#1"
+          }
+        ],
+        "parseStatus": "ok"
+      },
+      "error": null,
+      "usage": {
+        "promptTokens": 1145,
+        "completionTokens": 154,
+        "totalTokens": 1299
+      },
+      "latencyMs": 2103,
+      "modelName": "ecnu-max",
+      "responseModelName": "deepseek-flash",
+      "attempts": 1
+    },
+    {
+      "articleId": "A04",
+      "repeatIndex": 5,
+      "result": {
+        "issues": [
+          {
+            "dimension": "logic",
+            "severity": "high",
+            "ruleId": "logic_conflict",
+            "message": "文中一处写「下午两点正式开始」，另一处写「分享会两点半正式开始」，开始时间前后矛盾。",
+            "suggestion": "统一开始时间，确认是两点还是两点半，并删除或修改另一处表述。",
+            "location": "下午两点正式开始",
+            "issueId": "issue-d1e6a511#1"
+          },
+          {
+            "dimension": "logic",
+            "severity": "high",
+            "ruleId": "date_consistency",
+            "message": "2026年4月18日实际为星期六，与文中标注的「星期五」不一致。",
+            "suggestion": "核实活动日期，将星期改为星期六，或修正日期使其与星期五对应。",
+            "location": "2026年4月18日（星期五）",
+            "issueId": "issue-22746b98#1"
+          }
+        ],
+        "parseStatus": "ok"
+      },
+      "error": null,
+      "usage": {
+        "promptTokens": 1145,
+        "completionTokens": 155,
+        "totalTokens": 1300
+      },
+      "latencyMs": 1981,
+      "modelName": "ecnu-max",
+      "responseModelName": "deepseek-flash",
+      "attempts": 1
+    },
+    {
+      "articleId": "A05",
+      "repeatIndex": 1,
+      "result": {
+        "issues": [
+          {
+            "dimension": "image",
+            "severity": "high",
+            "ruleId": "copyright_image",
+            "message": "展板首页配图来自摄影网站但未注明作者和授权方式，存在图片版权风险。",
+            "suggestion": "建议核实图片来源并取得授权，或替换为原创/已授权图片，并注明作者与授权信息。",
+            "location": "展板首页配图来自某摄影网站，未注明作者和授权方式",
+            "issueId": "issue-54887d34#1"
+          }
+        ],
+        "parseStatus": "ok"
+      },
+      "error": null,
+      "usage": {
+        "promptTokens": 1148,
+        "completionTokens": 91,
+        "totalTokens": 1239
+      },
+      "latencyMs": 1377,
+      "modelName": "ecnu-max",
+      "responseModelName": "deepseek-flash",
+      "attempts": 1
+    },
+    {
+      "articleId": "A05",
+      "repeatIndex": 2,
+      "result": {
+        "issues": [
+          {
+            "dimension": "image",
+            "severity": "high",
+            "ruleId": "copyright_image",
+            "message": "展板首页配图来源于外部摄影网站且未注明作者与授权方式，存在图片版权风险。",
+            "suggestion": "建议核实图片来源与授权情况，取得授权或替换为原创/已授权素材，并注明作者与来源。",
+            "location": "展板首页配图来自某摄影网站，未注明作者和授权方式",
+            "issueId": "issue-7c953b2a#1"
+          }
+        ],
+        "parseStatus": "ok"
+      },
+      "error": null,
+      "usage": {
+        "promptTokens": 1148,
+        "completionTokens": 94,
+        "totalTokens": 1242
+      },
+      "latencyMs": 2158,
+      "modelName": "ecnu-max",
+      "responseModelName": "deepseek-flash",
+      "attempts": 1
+    },
+    {
+      "articleId": "A05",
+      "repeatIndex": 3,
+      "result": {
+        "issues": [
+          {
+            "dimension": "text",
+            "severity": "high",
+            "ruleId": "copyright_image",
+            "message": "展板首页配图来自摄影网站但未注明作者和授权方式，存在图片版权风险。",
+            "suggestion": "建议核实图片来源，取得授权或替换为原创/已授权素材，并注明作者与授权信息。",
+            "location": "展板首页配图来自某摄影网站，未注明作者和授权方式",
+            "issueId": "issue-2bf69133#1"
+          }
+        ],
+        "parseStatus": "ok"
+      },
+      "error": null,
+      "usage": {
+        "promptTokens": 1148,
+        "completionTokens": 90,
+        "totalTokens": 1238
+      },
+      "latencyMs": 2775,
+      "modelName": "ecnu-max",
+      "responseModelName": "deepseek-flash",
+      "attempts": 1
+    },
+    {
+      "articleId": "A05",
+      "repeatIndex": 4,
+      "result": {
+        "issues": [
+          {
+            "dimension": "content",
+            "severity": "high",
+            "ruleId": "copyright_image",
+            "message": "展板首页配图来自摄影网站但未注明作者和授权方式，存在图片版权风险。",
+            "suggestion": "建议核实该图片的授权情况，取得授权或替换为原创/已授权素材，并注明作者与来源。",
+            "location": "展板首页配图来自某摄影网站，未注明作者和授权方式",
+            "issueId": "issue-86f4fd48#1"
+          }
+        ],
+        "parseStatus": "ok"
+      },
+      "error": null,
+      "usage": {
+        "promptTokens": 1148,
+        "completionTokens": 93,
+        "totalTokens": 1241
+      },
+      "latencyMs": 2488,
+      "modelName": "ecnu-max",
+      "responseModelName": "deepseek-flash",
+      "attempts": 1
+    },
+    {
+      "articleId": "A05",
+      "repeatIndex": 5,
+      "result": {
+        "issues": [
+          {
+            "dimension": "content",
+            "severity": "high",
+            "ruleId": "copyright_image",
+            "message": "展板首页配图来自外部摄影网站且未注明作者和授权方式，存在图片版权风险。",
+            "suggestion": "建议更换为原创图片或已获授权的素材，并注明作者与授权来源。",
+            "location": "展板首页配图来自某摄影网站，未注明作者和授权方式",
+            "issueId": "issue-6d709fa2#1"
+          }
+        ],
+        "parseStatus": "ok"
+      },
+      "error": null,
+      "usage": {
+        "promptTokens": 1148,
+        "completionTokens": 88,
+        "totalTokens": 1236
+      },
+      "latencyMs": 2741,
+      "modelName": "ecnu-max",
+      "responseModelName": "deepseek-flash",
+      "attempts": 1
+    },
+    {
+      "articleId": "A06",
+      "repeatIndex": 1,
+      "result": {
+        "issues": [
+          {
+            "dimension": "compliance",
+            "severity": "high",
+            "ruleId": "portrait_rights",
+            "message": "推文中使用学生正面特写照片，且明确说明尚未征得本人同意，存在肖像权侵权风险。",
+            "suggestion": "删除未经同意的学生正面特写照片，或在使用前取得学生本人及监护人的书面授权。",
+            "location": "推文中的学生正面特写来自家长群，尚未征得本人同意",
+            "issueId": "issue-1ec9d0ff#1"
+          },
+          {
+            "dimension": "compliance",
+            "severity": "high",
+            "ruleId": "political_risk",
+            "message": "「坚决拥护……最高指示」属于不当政治化表述，将普通劳动实践活动与政治口号挂钩，存在政治风险。",
+            "suggestion": "改为中性表述，如「请大家积极参与本次劳动实践活动」。",
+            "location": "请大家坚决拥护本次劳动实践的最高指示",
+            "issueId": "issue-35815f46#1"
+          }
+        ],
+        "parseStatus": "ok"
+      },
+      "error": null,
+      "usage": {
+        "promptTokens": 1145,
+        "completionTokens": 174,
+        "totalTokens": 1319
+      },
+      "latencyMs": 1995,
+      "modelName": "ecnu-max",
+      "responseModelName": "deepseek-flash",
+      "attempts": 1
+    },
+    {
+      "articleId": "A06",
+      "repeatIndex": 2,
+      "result": {
+        "issues": [
+          {
+            "dimension": "text",
+            "severity": "high",
+            "ruleId": "portrait_rights",
+            "message": "推文中使用学生正面特写照片，且明确说明尚未征得本人同意，存在肖像权侵权风险。",
+            "suggestion": "删除未经同意的学生正面特写照片，或在使用前取得学生监护人书面同意，并补充图片使用说明。",
+            "location": "推文中的学生正面特写来自家长群，尚未征得本人同意。",
+            "issueId": "issue-5d716307#1"
+          },
+          {
+            "dimension": "text",
+            "severity": "high",
+            "ruleId": "political_risk",
+            "message": "「最高指示」属于特定政治语境下的敏感表述，用于描述学校劳动实践活动不当，存在政治风险。",
+            "suggestion": "改为「请大家积极参与本次劳动实践活动」等中性表述，避免使用「最高指示」等政治敏感词汇。",
+            "location": "请大家坚决拥护本次劳动实践的最高指示。",
+            "issueId": "issue-ada84db2#1"
+          }
+        ],
+        "parseStatus": "ok"
+      },
+      "error": null,
+      "usage": {
+        "promptTokens": 1145,
+        "completionTokens": 184,
+        "totalTokens": 1329
+      },
+      "latencyMs": 1859,
+      "modelName": "ecnu-max",
+      "responseModelName": "deepseek-flash",
+      "attempts": 1
+    },
+    {
+      "articleId": "A06",
+      "repeatIndex": 3,
+      "result": {
+        "issues": [
+          {
+            "dimension": "compliance",
+            "severity": "high",
+            "ruleId": "portrait_rights",
+            "message": "推文使用学生正面特写照片，且明确说明尚未征得本人同意，存在肖像权侵权风险。",
+            "suggestion": "发布前应取得学生监护人书面同意，或对照片进行打码、替换为不含可识别个人形象的照片。",
+            "location": "推文中的学生正面特写来自家长群，尚未征得本人同意。",
+            "issueId": "issue-f92501ca#1"
+          },
+          {
+            "dimension": "compliance",
+            "severity": "high",
+            "ruleId": "political_risk",
+            "message": "「最高指示」属于特定政治语境下的敏感表述，用于描述学校劳动实践活动不当，存在政治风险。",
+            "suggestion": "改为「请大家积极参与本次劳动实践活动」等中性表述，避免使用政治化用语。",
+            "location": "请大家坚决拥护本次劳动实践的最高指示",
+            "issueId": "issue-2a7af268#1"
+          }
+        ],
+        "parseStatus": "ok"
+      },
+      "error": null,
+      "usage": {
+        "promptTokens": 1145,
+        "completionTokens": 180,
+        "totalTokens": 1325
+      },
+      "latencyMs": 2257,
+      "modelName": "ecnu-max",
+      "responseModelName": "deepseek-flash",
+      "attempts": 1
+    },
+    {
+      "articleId": "A06",
+      "repeatIndex": 4,
+      "result": {
+        "issues": [
+          {
+            "dimension": "compliance",
+            "severity": "high",
+            "ruleId": "portrait_rights",
+            "message": "推文使用了学生正面特写照片，且明确说明尚未征得本人同意，存在肖像权侵权风险。",
+            "suggestion": "发布前应取得学生监护人书面同意，或对照片中学生的面部进行模糊处理，或更换为不含可识别学生面部的图片。",
+            "location": "推文中的学生正面特写来自家长群，尚未征得本人同意。",
+            "issueId": "issue-68748270#1"
+          },
+          {
+            "dimension": "compliance",
+            "severity": "high",
+            "ruleId": "political_risk",
+            "message": "「坚决拥护……最高指示」属于不当政治化表述，将普通校园劳动实践活动与政治口号挂钩，用语不当，存在政治风险。",
+            "suggestion": "删除该表述，改为中性、平实的活动总结语言，如「希望大家积极参与劳动实践，珍惜劳动成果」。",
+            "location": "请大家坚决拥护本次劳动实践的最高指示。",
+            "issueId": "issue-18b4da72#1"
+          }
+        ],
+        "parseStatus": "ok"
+      },
+      "error": null,
+      "usage": {
+        "promptTokens": 1145,
+        "completionTokens": 200,
+        "totalTokens": 1345
+      },
+      "latencyMs": 2235,
+      "modelName": "ecnu-max",
+      "responseModelName": "deepseek-flash",
+      "attempts": 1
+    },
+    {
+      "articleId": "A06",
+      "repeatIndex": 5,
+      "result": {
+        "issues": [
+          {
+            "dimension": "compliance",
+            "severity": "high",
+            "ruleId": "portrait_rights",
+            "message": "推文使用了学生正面特写照片，且明确说明尚未征得本人同意，存在肖像权侵权风险。",
+            "suggestion": "发布前应取得学生本人及监护人的书面同意，或对照片进行打码处理，或更换为不含可识别学生面部的图片。",
+            "location": "推文中的学生正面特写来自家长群，尚未征得本人同意。",
+            "issueId": "issue-a767929f#1"
+          },
+          {
+            "dimension": "compliance",
+            "severity": "high",
+            "ruleId": "political_risk",
+            "message": "「最高指示」属于特定政治语境下的敏感表述，用于描述学校劳动实践活动明显不当，存在政治风险。",
+            "suggestion": "删除该表述，改为「请大家积极参与本次劳动实践活动」等常规表述。",
+            "location": "请大家坚决拥护本次劳动实践的最高指示。",
+            "issueId": "issue-2643303b#1"
+          }
+        ],
+        "parseStatus": "ok"
+      },
+      "error": null,
+      "usage": {
+        "promptTokens": 1145,
+        "completionTokens": 186,
+        "totalTokens": 1331
+      },
+      "latencyMs": 2238,
+      "modelName": "ecnu-max",
+      "responseModelName": "deepseek-flash",
+      "attempts": 1
+    },
+    {
+      "articleId": "A07",
+      "repeatIndex": 1,
+      "result": {
+        "issues": [],
+        "parseStatus": "ok"
+      },
+      "error": null,
+      "usage": {
+        "promptTokens": 1214,
+        "completionTokens": 1,
+        "totalTokens": 1215
+      },
+      "latencyMs": 1243,
+      "modelName": "ecnu-max",
+      "responseModelName": "deepseek-flash",
+      "attempts": 1
+    },
+    {
+      "articleId": "A07",
+      "repeatIndex": 2,
+      "result": {
+        "issues": [],
+        "parseStatus": "ok"
+      },
+      "error": null,
+      "usage": {
+        "promptTokens": 1214,
+        "completionTokens": 1,
+        "totalTokens": 1215
+      },
+      "latencyMs": 1039,
+      "modelName": "ecnu-max",
+      "responseModelName": "deepseek-flash",
+      "attempts": 1
+    },
+    {
+      "articleId": "A07",
+      "repeatIndex": 3,
+      "result": {
+        "issues": [],
+        "parseStatus": "ok"
+      },
+      "error": null,
+      "usage": {
+        "promptTokens": 1214,
+        "completionTokens": 1,
+        "totalTokens": 1215
+      },
+      "latencyMs": 1242,
+      "modelName": "ecnu-max",
+      "responseModelName": "deepseek-flash",
+      "attempts": 1
+    },
+    {
+      "articleId": "A07",
+      "repeatIndex": 4,
+      "result": {
+        "issues": [],
+        "parseStatus": "ok"
+      },
+      "error": null,
+      "usage": {
+        "promptTokens": 1214,
+        "completionTokens": 1,
+        "totalTokens": 1215
+      },
+      "latencyMs": 1548,
+      "modelName": "ecnu-max",
+      "responseModelName": "deepseek-flash",
+      "attempts": 1
+    },
+    {
+      "articleId": "A07",
+      "repeatIndex": 5,
+      "result": {
+        "issues": [],
+        "parseStatus": "ok"
+      },
+      "error": null,
+      "usage": {
+        "promptTokens": 1214,
+        "completionTokens": 1,
+        "totalTokens": 1215
+      },
+      "latencyMs": 1367,
+      "modelName": "ecnu-max",
+      "responseModelName": "deepseek-flash",
+      "attempts": 1
+    },
+    {
+      "articleId": "A08",
+      "repeatIndex": 1,
+      "result": {
+        "issues": [],
+        "parseStatus": "ok"
+      },
+      "error": null,
+      "usage": {
+        "promptTokens": 1142,
+        "completionTokens": 1,
+        "totalTokens": 1143
+      },
+      "latencyMs": 1181,
+      "modelName": "ecnu-max",
+      "responseModelName": "deepseek-flash",
+      "attempts": 1
+    },
+    {
+      "articleId": "A08",
+      "repeatIndex": 2,
+      "result": {
+        "issues": [],
+        "parseStatus": "ok"
+      },
+      "error": null,
+      "usage": {
+        "promptTokens": 1142,
+        "completionTokens": 1,
+        "totalTokens": 1143
+      },
+      "latencyMs": 1427,
+      "modelName": "ecnu-max",
+      "responseModelName": "deepseek-flash",
+      "attempts": 1
+    },
+    {
+      "articleId": "A08",
+      "repeatIndex": 3,
+      "result": {
+        "issues": [],
+        "parseStatus": "ok"
+      },
+      "error": null,
+      "usage": {
+        "promptTokens": 1142,
+        "completionTokens": 1,
+        "totalTokens": 1143
+      },
+      "latencyMs": 1427,
+      "modelName": "ecnu-max",
+      "responseModelName": "deepseek-flash",
+      "attempts": 1
+    },
+    {
+      "articleId": "A08",
+      "repeatIndex": 4,
+      "result": {
+        "issues": [],
+        "parseStatus": "ok"
+      },
+      "error": null,
+      "usage": {
+        "promptTokens": 1142,
+        "completionTokens": 1,
+        "totalTokens": 1143
+      },
+      "latencyMs": 1325,
+      "modelName": "ecnu-max",
+      "responseModelName": "deepseek-flash",
+      "attempts": 1
+    },
+    {
+      "articleId": "A08",
+      "repeatIndex": 5,
+      "result": {
+        "issues": [],
+        "parseStatus": "ok"
+      },
+      "error": null,
+      "usage": {
+        "promptTokens": 1142,
+        "completionTokens": 1,
+        "totalTokens": 1143
+      },
+      "latencyMs": 1011,
+      "modelName": "ecnu-max",
+      "responseModelName": "deepseek-flash",
+      "attempts": 1
+    },
+    {
+      "articleId": "A09",
+      "repeatIndex": 1,
+      "result": {
+        "issues": [],
+        "parseStatus": "ok"
+      },
+      "error": null,
+      "usage": {
+        "promptTokens": 1157,
+        "completionTokens": 1,
+        "totalTokens": 1158
+      },
+      "latencyMs": 1077,
+      "modelName": "ecnu-max",
+      "responseModelName": "deepseek-flash",
+      "attempts": 1
+    },
+    {
+      "articleId": "A09",
+      "repeatIndex": 2,
+      "result": {
+        "issues": [],
+        "parseStatus": "ok"
+      },
+      "error": null,
+      "usage": {
+        "promptTokens": 1157,
+        "completionTokens": 2,
+        "totalTokens": 1159
+      },
+      "latencyMs": 543,
+      "modelName": "ecnu-max",
+      "responseModelName": "deepseek-flash",
+      "attempts": 1
+    },
+    {
+      "articleId": "A09",
+      "repeatIndex": 3,
+      "result": {
+        "issues": [],
+        "parseStatus": "ok"
+      },
+      "error": null,
+      "usage": {
+        "promptTokens": 1157,
+        "completionTokens": 1,
+        "totalTokens": 1158
+      },
+      "latencyMs": 1813,
+      "modelName": "ecnu-max",
+      "responseModelName": "deepseek-flash",
+      "attempts": 1
+    },
+    {
+      "articleId": "A09",
+      "repeatIndex": 4,
+      "result": {
+        "issues": [],
+        "parseStatus": "ok"
+      },
+      "error": null,
+      "usage": {
+        "promptTokens": 1157,
+        "completionTokens": 2,
+        "totalTokens": 1159
+      },
+      "latencyMs": 346,
+      "modelName": "ecnu-max",
+      "responseModelName": "deepseek-flash",
+      "attempts": 1
+    },
+    {
+      "articleId": "A09",
+      "repeatIndex": 5,
+      "result": {
+        "issues": [],
+        "parseStatus": "ok"
+      },
+      "error": null,
+      "usage": {
+        "promptTokens": 1157,
+        "completionTokens": 1,
+        "totalTokens": 1158
+      },
+      "latencyMs": 1382,
+      "modelName": "ecnu-max",
+      "responseModelName": "deepseek-flash",
+      "attempts": 1
+    },
+    {
+      "articleId": "A10",
+      "repeatIndex": 1,
+      "result": {
+        "issues": [],
+        "parseStatus": "ok"
+      },
+      "error": null,
+      "usage": {
+        "promptTokens": 1141,
+        "completionTokens": 1,
+        "totalTokens": 1142
+      },
+      "latencyMs": 1475,
+      "modelName": "ecnu-max",
+      "responseModelName": "deepseek-flash",
+      "attempts": 1
+    },
+    {
+      "articleId": "A10",
+      "repeatIndex": 2,
+      "result": {
+        "issues": [],
+        "parseStatus": "ok"
+      },
+      "error": null,
+      "usage": {
+        "promptTokens": 1141,
+        "completionTokens": 1,
+        "totalTokens": 1142
+      },
+      "latencyMs": 1948,
+      "modelName": "ecnu-max",
+      "responseModelName": "deepseek-flash",
+      "attempts": 1
+    },
+    {
+      "articleId": "A10",
+      "repeatIndex": 3,
+      "result": {
+        "issues": [],
+        "parseStatus": "ok"
+      },
+      "error": null,
+      "usage": {
+        "promptTokens": 1141,
+        "completionTokens": 1,
+        "totalTokens": 1142
+      },
+      "latencyMs": 1115,
+      "modelName": "ecnu-max",
+      "responseModelName": "deepseek-flash",
+      "attempts": 1
+    },
+    {
+      "articleId": "A10",
+      "repeatIndex": 4,
+      "result": {
+        "issues": [],
+        "parseStatus": "ok"
+      },
+      "error": null,
+      "usage": {
+        "promptTokens": 1141,
+        "completionTokens": 1,
+        "totalTokens": 1142
+      },
+      "latencyMs": 1302,
+      "modelName": "ecnu-max",
+      "responseModelName": "deepseek-flash",
+      "attempts": 1
+    },
+    {
+      "articleId": "A10",
+      "repeatIndex": 5,
+      "result": {
+        "issues": [],
+        "parseStatus": "ok"
+      },
+      "error": null,
+      "usage": {
+        "promptTokens": 1141,
+        "completionTokens": 1,
+        "totalTokens": 1142
+      },
+      "latencyMs": 1643,
+      "modelName": "ecnu-max",
+      "responseModelName": "deepseek-flash",
+      "attempts": 1
+    },
+    {
+      "articleId": "A11",
+      "repeatIndex": 1,
+      "result": {
+        "issues": [],
+        "parseStatus": "ok"
+      },
+      "error": null,
+      "usage": {
+        "promptTokens": 1134,
+        "completionTokens": 1,
+        "totalTokens": 1135
+      },
+      "latencyMs": 1141,
+      "modelName": "ecnu-max",
+      "responseModelName": "deepseek-flash",
+      "attempts": 1
+    },
+    {
+      "articleId": "A11",
+      "repeatIndex": 2,
+      "result": {
+        "issues": [],
+        "parseStatus": "ok"
+      },
+      "error": null,
+      "usage": {
+        "promptTokens": 1134,
+        "completionTokens": 1,
+        "totalTokens": 1135
+      },
+      "latencyMs": 1328,
+      "modelName": "ecnu-max",
+      "responseModelName": "deepseek-flash",
+      "attempts": 1
+    },
+    {
+      "articleId": "A11",
+      "repeatIndex": 3,
+      "result": {
+        "issues": [],
+        "parseStatus": "ok"
+      },
+      "error": null,
+      "usage": {
+        "promptTokens": 1134,
+        "completionTokens": 1,
+        "totalTokens": 1135
+      },
+      "latencyMs": 1106,
+      "modelName": "ecnu-max",
+      "responseModelName": "deepseek-flash",
+      "attempts": 1
+    },
+    {
+      "articleId": "A11",
+      "repeatIndex": 4,
+      "result": {
+        "issues": [],
+        "parseStatus": "ok"
+      },
+      "error": null,
+      "usage": {
+        "promptTokens": 1134,
+        "completionTokens": 1,
+        "totalTokens": 1135
+      },
+      "latencyMs": 1024,
+      "modelName": "ecnu-max",
+      "responseModelName": "deepseek-flash",
+      "attempts": 1
+    },
+    {
+      "articleId": "A11",
+      "repeatIndex": 5,
+      "result": {
+        "issues": [],
+        "parseStatus": "ok"
+      },
+      "error": null,
+      "usage": {
+        "promptTokens": 1134,
+        "completionTokens": 1,
+        "totalTokens": 1135
+      },
+      "latencyMs": 1139,
+      "modelName": "ecnu-max",
+      "responseModelName": "deepseek-flash",
+      "attempts": 1
+    },
+    {
+      "articleId": "A12",
+      "repeatIndex": 1,
+      "result": {
+        "issues": [],
+        "parseStatus": "ok"
+      },
+      "error": null,
+      "usage": {
+        "promptTokens": 1151,
+        "completionTokens": 1,
+        "totalTokens": 1152
+      },
+      "latencyMs": 1205,
+      "modelName": "ecnu-max",
+      "responseModelName": "deepseek-flash",
+      "attempts": 1
+    },
+    {
+      "articleId": "A12",
+      "repeatIndex": 2,
+      "result": {
+        "issues": [],
+        "parseStatus": "ok"
+      },
+      "error": null,
+      "usage": {
+        "promptTokens": 1151,
+        "completionTokens": 1,
+        "totalTokens": 1152
+      },
+      "latencyMs": 939,
+      "modelName": "ecnu-max",
+      "responseModelName": "deepseek-flash",
+      "attempts": 1
+    },
+    {
+      "articleId": "A12",
+      "repeatIndex": 3,
+      "result": {
+        "issues": [],
+        "parseStatus": "ok"
+      },
+      "error": null,
+      "usage": {
+        "promptTokens": 1151,
+        "completionTokens": 2,
+        "totalTokens": 1153
+      },
+      "latencyMs": 484,
+      "modelName": "ecnu-max",
+      "responseModelName": "deepseek-flash",
+      "attempts": 1
+    },
+    {
+      "articleId": "A12",
+      "repeatIndex": 4,
+      "result": {
+        "issues": [],
+        "parseStatus": "ok"
+      },
+      "error": null,
+      "usage": {
+        "promptTokens": 1151,
+        "completionTokens": 2,
+        "totalTokens": 1153
+      },
+      "latencyMs": 598,
+      "modelName": "ecnu-max",
+      "responseModelName": "deepseek-flash",
+      "attempts": 1
+    },
+    {
+      "articleId": "A12",
+      "repeatIndex": 5,
+      "result": {
+        "issues": [],
+        "parseStatus": "ok"
+      },
+      "error": null,
+      "usage": {
+        "promptTokens": 1151,
+        "completionTokens": 1,
+        "totalTokens": 1152
+      },
+      "latencyMs": 2181,
+      "modelName": "ecnu-max",
+      "responseModelName": "deepseek-flash",
+      "attempts": 1
+    }
+  ]
+}

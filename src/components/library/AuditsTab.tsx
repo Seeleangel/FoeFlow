@@ -4,6 +4,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { History, ChevronDown, ChevronUp, Trash2, CheckCircle } from 'lucide-react';
 import type { AuditRecord } from '@/types';
 import { getSeverityColor, getSeverityLabel } from '@/lib/severity';
+import { aggregateAuditFeedback, auditIssueId } from '@/lib/auditFeedback';
 
 interface AuditsTabProps {
   audits: AuditRecord[];
@@ -38,9 +39,30 @@ export default function AuditsTab({
   onDelete,
 }: AuditsTabProps) {
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
+  const feedbackStats = aggregateAuditFeedback(audits);
 
   return (
     <>
+      {feedbackStats.length > 0 && (
+        <section className="mb-4 p-4 border border-stone-200 rounded-lg bg-white">
+          <h3 className="text-sm font-semibold text-stone-800 mb-3">反馈统计</h3>
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs text-left">
+              <thead><tr className="text-stone-400 border-b border-stone-100"><th className="py-2 pr-3">规则</th><th className="py-2 pr-3">采纳率</th><th className="py-2 pr-3">驳回率</th><th className="py-2">驳回理由</th></tr></thead>
+              <tbody>
+                {feedbackStats.map(stat => (
+                  <tr key={stat.ruleId ?? 'unassigned'} className="border-b border-stone-50 last:border-0 align-top">
+                    <td className="py-2 pr-3 font-medium text-stone-700">{stat.ruleId ?? '未归属'}</td>
+                    <td className="py-2 pr-3 text-green-700">{(stat.acceptanceRate * 100).toFixed(0)}%（{stat.accepted}）</td>
+                    <td className="py-2 pr-3 text-red-700">{(stat.rejectionRate * 100).toFixed(0)}%（{stat.rejected}）</td>
+                    <td className="py-2 text-stone-500">{stat.reasons.length ? stat.reasons.map((reason, index) => <div key={index}>{reason}</div>) : '—'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
       {audits.length === 0 ? (
         <div className="text-center py-12 bg-stone-50 rounded-lg">
           <div className="w-16 h-16 rounded-full bg-stone-100 flex items-center justify-center mx-auto mb-4" style={{ animation: 'gentle-float 4s ease-in-out infinite' }}>
@@ -54,6 +76,8 @@ export default function AuditsTab({
           {audits.map((audit) => {
             const isExpanded = expandedId === audit.id;
             const issueCount = audit.resultJson.issues.length;
+            const pendingIssueCount = audit.resultJson.issues.filter(issue => audit.feedback[auditIssueId(issue)]?.status !== 'rejected').length;
+            const parseFailed = audit.resultJson.parseStatus === 'failed';
             return (
               <div
                 key={audit.id}
@@ -74,9 +98,17 @@ export default function AuditsTab({
                     </span>
                   </div>
                   <div className="flex items-center gap-2 flex-shrink-0">
-                    {issueCount > 0 ? (
+                    {parseFailed ? (
+                      <span className="text-xs px-2 py-0.5 rounded bg-amber-50 text-amber-700 font-medium">
+                        格式异常
+                      </span>
+                    ) : pendingIssueCount > 0 ? (
                       <span className="text-xs px-2 py-0.5 rounded bg-red-50 text-red-600 font-medium">
-                        {issueCount} 个问题
+                        {pendingIssueCount} 个待处理
+                      </span>
+                    ) : issueCount > 0 ? (
+                      <span className="text-xs px-2 py-0.5 rounded bg-stone-100 text-stone-600 font-medium">
+                        已处理
                       </span>
                     ) : (
                       <span className="text-xs px-2 py-0.5 rounded bg-green-50 text-green-600 font-medium">
@@ -105,7 +137,14 @@ export default function AuditsTab({
                 <div className={`grid transition-all duration-300 ${isExpanded ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]'}`}>
                   <div className="overflow-hidden">
                     <div className="px-4 pb-4 border-t border-stone-100">
-                      {issueCount === 0 ? (
+                      {parseFailed ? (
+                        <div className="py-4 text-sm text-amber-700">
+                          AI 返回格式异常，未生成问题列表。
+                          {audit.resultJson.rawResponse && (
+                            <pre className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap text-xs text-stone-500">{audit.resultJson.rawResponse}</pre>
+                          )}
+                        </div>
+                      ) : issueCount === 0 ? (
                         <div className="py-4 flex items-center gap-2 text-green-600">
                           <CheckCircle className="w-5 h-5" />
                           <span className="text-sm font-medium">未发现明显问题</span>
@@ -117,6 +156,11 @@ export default function AuditsTab({
                               <span className={`text-xs px-1.5 py-0.5 rounded font-medium flex-shrink-0 mt-0.5 ${getSeverityColor(issue.severity)}`}>
                                 {getSeverityLabel(issue.severity)}
                               </span>
+                              {audit.feedback[auditIssueId(issue)] && (
+                                <span className={`text-xs px-1.5 py-0.5 rounded flex-shrink-0 mt-0.5 ${audit.feedback[auditIssueId(issue)]?.status === 'accepted' ? 'bg-green-50 text-green-700' : 'bg-red-50 text-red-700'}`}>
+                                  {audit.feedback[auditIssueId(issue)]?.status === 'accepted' ? '已采纳' : '已驳回'}
+                                </span>
+                              )}
                               <div className="space-y-1">
                                 <p className="text-base text-stone-800">{issue.message}</p>
                                 {issue.suggestion && (
@@ -124,6 +168,9 @@ export default function AuditsTab({
                                     <span className="font-medium text-stone-600">建议：</span>
                                     {issue.suggestion}
                                   </p>
+                                )}
+                                {audit.feedback[auditIssueId(issue)]?.status === 'rejected' && audit.feedback[auditIssueId(issue)]?.reason && (
+                                  <p className="text-xs text-red-600">驳回理由：{audit.feedback[auditIssueId(issue)]?.reason}</p>
                                 )}
                               </div>
                             </div>

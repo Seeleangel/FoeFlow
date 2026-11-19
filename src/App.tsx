@@ -1,23 +1,14 @@
 import { useState, useEffect, Component, type ReactNode } from 'react';
-import { invoke } from '@tauri-apps/api/core';
-import { isWebApp } from '@/lib/platform';
 import { initDb } from '@/hooks/useDb';
-import { seedSampleArticles } from '@/lib/seedSampleArticles';
-import { loadSettings, saveSettings } from '@/lib/settingsStorage'
-import { prefetchSuggestions } from '@/lib/dateSuggestions'
-import type { AppSettings } from '@/types'
+import { track, APP_VERSION } from '@/lib/analytics';
 import Layout from '@/components/Layout';
 import Dashboard from '@/pages/Dashboard';
 import Settings from '@/pages/Settings';
 import AuditStation from '@/pages/AuditStation';
 import Library from '@/pages/Library';
 import Generator from '@/pages/Generator';
-import Inbox from '@/pages/Inbox';
 import WebInbox from '@/pages/WebInbox';
 import WebAccountGate, { type WebAccount } from '@/components/WebAccountGate';
-
-import WelcomeModal from '@/components/WelcomeModal'
-import LicenseGate from '@/components/LicenseGate';
 import Toaster from '@/components/ui/toaster';
 
 class ErrorBoundary extends Component<{ children: ReactNode }, { hasError: boolean; error: string }> {
@@ -41,16 +32,10 @@ class ErrorBoundary extends Component<{ children: ReactNode }, { hasError: boole
   }
 }
 
-type ActivationStatus = { active: boolean; code?: string; fingerprint?: string; token?: string; expires_at?: number };
-
 function Workspace({ account }: { account?: WebAccount }) {
   const [ready, setReady] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [page, setPage] = useState<Parameters<typeof Layout>[0]['current']>(() => isWebApp && window.location.hash === '#mail' ? 'inbox' : 'dashboard');
-  const [showWelcome, setShowWelcome] = useState(false)
-  const [settings, setSettings] = useState<AppSettings | null>(null)
-
-  const [licenseActive, setLicenseActive] = useState<boolean | null>(null);
+  const [page, setPage] = useState<Parameters<typeof Layout>[0]['current']>(() => window.location.hash === '#mail' ? 'inbox' : 'dashboard');
 
   // Page transition state
   const [displayPage, setDisplayPage] = useState(page);
@@ -58,7 +43,8 @@ function Workspace({ account }: { account?: WebAccount }) {
   const navigateTo = (newPage: Parameters<typeof Layout>[0]['current']) => {
     if (newPage === displayPage || pageFading) return;
     setPage(newPage);
-    if (isWebApp && (newPage === 'inbox' || window.location.hash === '#mail')) {
+    void track('page_viewed', { page: newPage }).catch(console.error);
+    if (newPage === 'inbox' || window.location.hash === '#mail') {
       window.history.replaceState(window.history.state, '', window.location.pathname + window.location.search + (newPage === 'inbox' ? '#mail' : ''));
     }
     setPageFading(true);
@@ -69,49 +55,17 @@ function Workspace({ account }: { account?: WebAccount }) {
   };
 
   useEffect(() => {
-    let loadedSettings: AppSettings;
     initDb()
-      .then(() => isWebApp ? undefined : seedSampleArticles())
-      .then(() => loadSettings())
-      .then((s): Promise<ActivationStatus> => {
-        loadedSettings = s;
-        setSettings(s);
-        setShowWelcome(!isWebApp && !s.hasSeenWelcome);
-        if (isWebApp) return Promise.resolve({ active: true });
-        // Check license activation
-        return invoke<ActivationStatus>('check_activation');
-      })
-      .then((status) => {
-        setLicenseActive(status.active);
-        if (status.active && status.code) {
-          const updated = {
-            ...loadedSettings,
-            licenseCode: status.code,
-            licenseFingerprint: status.fingerprint,
-            licenseToken: status.token,
-            licenseExpiresAt: status.expires_at,
-          };
-          saveSettings(updated);
-          setSettings(updated);
-        }
+      .then(() => {
+        void track('app_opened', { appVersion: APP_VERSION }).catch(console.error);
+        void track('page_viewed', { page }).catch(console.error);
         setReady(true);
-        if (!isWebApp) prefetchSuggestions();
       })
       .catch((err) => {
         console.error('Failed to initialize app:', err);
         setError(String(err));
       });
   }, []);
-
-  const handleWelcomeClose = async (navigateTo?: 'settings') => {
-    if (settings) {
-      const updated = { ...settings, hasSeenWelcome: true }
-      await saveSettings(updated)
-      setSettings(updated)
-    }
-    setShowWelcome(false)
-    if (navigateTo) { setPage(navigateTo); setDisplayPage(navigateTo); }
-  }
 
   if (error) {
     return (
@@ -124,27 +78,6 @@ function Workspace({ account }: { account?: WebAccount }) {
 
   if (!ready) return <div className="p-4">初始化中...</div>;
 
-  if (licenseActive === false) {
-    return (
-      <LicenseGate
-        onActivated={(info) => {
-          setLicenseActive(true);
-          if (settings) {
-            const updated = {
-              ...settings,
-              licenseCode: info.code,
-              licenseFingerprint: info.fingerprint,
-              licenseToken: info.token,
-              licenseExpiresAt: info.expires_at,
-            };
-            saveSettings(updated);
-            setSettings(updated);
-          }
-        }}
-      />
-    );
-  }
-
   return (
     <>
       <Layout current={page} onNavigate={navigateTo} account={account}>
@@ -154,7 +87,7 @@ function Workspace({ account }: { account?: WebAccount }) {
             transition: 'opacity 0.15s ease-out',
           }}>
             {displayPage === 'dashboard' && <Dashboard onNavigate={(p) => navigateTo(p)} />}
-            {displayPage === 'settings' && <Settings onOpenMailbox={isWebApp ? () => navigateTo('inbox') : undefined} />}
+            {displayPage === 'settings' && <Settings onOpenMailbox={() => navigateTo('inbox')} />}
             {displayPage === 'audit' && <AuditStation />}
             {displayPage === 'library' && (
               <Library
@@ -162,18 +95,15 @@ function Workspace({ account }: { account?: WebAccount }) {
               />
             )}
             {displayPage === 'generator' && <Generator />}
-            {displayPage === 'inbox' && (isWebApp ? <WebInbox /> : <Inbox />)}
+            {displayPage === 'inbox' && <WebInbox />}
           </div>
         </ErrorBoundary>
       </Layout>
-      {showWelcome && settings && (
-        <WelcomeModal onClose={handleWelcomeClose} />
-      )}
       <Toaster />
     </>
   );
 }
 
 export default function App() {
-  return isWebApp ? <WebAccountGate>{(account) => <Workspace account={account} />}</WebAccountGate> : <Workspace />;
+  return <WebAccountGate>{(account) => <Workspace account={account} />}</WebAccountGate>;
 }

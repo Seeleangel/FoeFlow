@@ -9,7 +9,7 @@ import { requireConfirmedOutput } from '../editorialOutput';
 import { validateAcceptance } from '../editorialAcceptance';
 import { sameInputKey, currentInputKey } from '../editorialTypes';
 const results: Record<string,unknown>[] = [];
-const sha = (path: string) => createHash('sha256').update(readFileSync(path)).digest('hex');
+const sha = (path: string) => createHash('sha256').update(readFileSync(path).toString('utf8').replace(/\r\n/g, '\n')).digest('hex');
 beforeAll(() => { expect(sha('src/lib/__tests__/fixtures/editorial-v04-operators.json')).toBe(manifest.operatorsSha256); expect(sha('src/lib/__tests__/fixtures/editorial-phaseB-supplement-v1.json')).toBe(manifest.supplementSha256); });
 afterAll(() => writeFileSync('.git/phaseB-runtime-replays.json', JSON.stringify({ baselineVersion: 'v5a', manifest, codeSha256: sha('src/lib/editorialController.ts'), promptsSha256: sha('src/lib/editorialPrompts.ts'), lockfileSha256: sha('package-lock.json'), results },null,2)));
 describe('unchanged v0.4 R07-R15 operator queues + separate preflight/extract fixtures', () => {

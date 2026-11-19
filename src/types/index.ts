@@ -29,21 +29,51 @@ export interface UserArticle {
   createdAt: number;
 }
 
+export interface AuditUsage {
+  promptTokens: number | null;
+  completionTokens: number | null;
+  totalTokens: number | null;
+}
+
+export interface AuditFeedback {
+  status: 'accepted' | 'rejected';
+  reason?: string;
+}
+
 export interface AuditRecord {
   id: string;
   inputType: 'xiemi-link' | 'screenshot' | 'text';
   inputContent: string;
   resultJson: AuditResult;
+  usage: AuditUsage | null;
+  latencyMs: number | null;
+  modelName: string | null;
+  feedback: Record<string, AuditFeedback>;
+  sessionId: string | null;
+  inputHash: string | null;
+  promptHash: string | null;
   createdAt: number;
 }
 
 export interface AuditResult {
   issues: AuditIssue[];
+  parseStatus?: 'ok' | 'degraded' | 'failed';
+  filteredOutCount?: number;
+  unknownValueCount?: number;
+  rawResponse?: string;
 }
 
+export const AUDIT_RULE_IDS = [
+  'typo', 'punctuation', 'sensitive_words', 'notification_completeness',
+  'date_consistency', 'logic_conflict', 'copyright_image', 'portrait_rights',
+  'political_risk', 'paragraph_length', 'image_alt', 'structure_clarity',
+] as const;
+
 export interface AuditIssue {
+  issueId?: string;
   dimension: 'text' | 'content' | 'compliance' | 'layout';
   severity: 'high' | 'medium' | 'low' | 'pass';
+  ruleId?: string | null;
   location?: string;
   message: string;
   suggestion: string;
@@ -69,10 +99,6 @@ export interface AppSettings {
   imapEmail?: string;
   imapAuthCode?: string;
   imapPollInterval?: number;
-  licenseCode?: string;
-  licenseFingerprint?: string;
-  licenseToken?: string;
-  licenseExpiresAt?: number;
 }
 
 export interface EmailMessage {

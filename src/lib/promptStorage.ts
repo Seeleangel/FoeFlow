@@ -82,9 +82,13 @@ export const DEFAULT_PROMPTS: PromptTemplates = {
 
 只返回纯 JSON 数组，禁止任何解释性文字、markdown 代码块、前后缀：
 [
-  {"dimension":"text","severity":"high","message":"...","suggestion":"..."}
+  {"ruleId":"typo","dimension":"text","severity":"high","excerpt":"登陆校园活动平台","message":"...","suggestion":"..."}
 ]
 
+每个问题必须填写 ruleId，取值只能是对应审核规则冒号前的 id；无法归属时填 null。
+excerpt 必填，必须是从推文原文逐字复制的连续片段，禁止写解释、禁止改写、禁止概括。
+正例：原文为「请登陆校园活动平台报名」时，excerpt 写「登陆校园活动平台」。
+反例（禁止）：excerpt = "「登陆」为错别字，此处应使用「登录」"；这是解释性文字，不是原文片段。
 message 和 suggestion 中禁止出现英文双引号 "，用中文引号「」或单引号 ' 替代。如果未发现任何问题，只返回：[]
 
 ## 推文内容

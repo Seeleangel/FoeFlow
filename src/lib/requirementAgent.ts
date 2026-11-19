@@ -54,7 +54,7 @@ export async function gatherRequirements(
 
   let response: string;
   try {
-    response = await callSchoolLLM(prepareAgentContext(requestMessages), 0.7, 2048, signal);
+    response = (await callSchoolLLM(prepareAgentContext(requestMessages), 0.7, 2048, signal)).content;
   } catch (err) {
     console.error('[requirementAgent] LLM call failed:', err);
     throw err;

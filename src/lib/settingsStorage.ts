@@ -59,12 +59,6 @@ export async function loadSettings(): Promise<AppSettings> {
     imapEmail: map.get('imapEmail') ?? DEFAULT_SETTINGS.imapEmail,
     imapAuthCode: map.get('imapAuthCode') ?? DEFAULT_SETTINGS.imapAuthCode,
     imapPollInterval: Number.isNaN(imapPollInterval) ? DEFAULT_SETTINGS.imapPollInterval : imapPollInterval,
-    licenseCode: map.get('license.code') ?? undefined,
-    licenseFingerprint: map.get('license.fingerprint') ?? undefined,
-    licenseToken: map.get('license.token') ?? undefined,
-    licenseExpiresAt: map.get('license.expires_at')
-      ? parseInt(map.get('license.expires_at')!, 10)
-      : undefined,
   };
 }
 
@@ -80,10 +74,6 @@ export async function saveSettings(settings: AppSettings): Promise<void> {
     ['imapEmail', settings.imapEmail ?? ''],
     ['imapAuthCode', settings.imapAuthCode ?? ''],
     ['imapPollInterval', String(settings.imapPollInterval ?? 5)],
-    ['license.code', settings.licenseCode ?? ''],
-    ['license.fingerprint', settings.licenseFingerprint ?? ''],
-    ['license.token', settings.licenseToken ?? ''],
-    ['license.expires_at', settings.licenseExpiresAt ? String(settings.licenseExpiresAt) : ''],
   ];
   for (const [key, value] of entries) {
     await db.execute(

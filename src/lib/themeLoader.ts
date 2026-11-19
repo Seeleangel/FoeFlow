@@ -2,7 +2,7 @@
  * Theme Loader for FOE Publicity
  *
  * Imports theme JSON files directly (Vite handles the bundling).
- * This is a simpler approach than fetch for a desktop app.
+ * This avoids a runtime fetch for each theme.
  */
 
 import type { Theme, ThemeMeta } from '@/types';

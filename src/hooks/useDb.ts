@@ -1,21 +1,18 @@
-import Database from '@tauri-apps/plugin-sql';
 import { seedBuiltinTemplates } from '@/lib/seedTemplates';
-
 import { currentWebWorkspace } from '@/lib/webWorkspace';
-import { isWebApp } from '@/lib/platform';
 
-type WorkspaceDb = Pick<Database, 'select'> & {
+interface WorkspaceDb {
+  select<T>(query: string, bindValues?: unknown[]): Promise<T>;
   execute(query: string, bindValues?: unknown[]): Promise<unknown>;
-};
+  flush?(): Promise<void>;
+}
 
 let dbInstance: Promise<WorkspaceDb> | undefined;
 
 export function getDb(): Promise<WorkspaceDb> {
   const workspace = currentWebWorkspace();
-  if (isWebApp && !workspace) return Promise.reject(new Error('请先登录工作区'));
-  return dbInstance ??= (isWebApp
-    ? import('@/lib/browserDb').then(({ openBrowserDb }) => openBrowserDb(workspace!))
-    : Database.load('sqlite:foe_publicity.db'))
+  if (!workspace) return Promise.reject(new Error('请先登录工作区'));
+  return dbInstance ??= import('@/lib/browserDb').then(({ openBrowserDb }) => openBrowserDb(workspace))
     .catch((error) => {
       dbInstance = undefined;
       throw error;
@@ -54,7 +51,50 @@ export async function initDb(): Promise<void> {
         input_type TEXT NOT NULL,
         input_content TEXT,
         result_json TEXT,
+        usage_json TEXT,
+        latency_ms INTEGER,
+        model_name TEXT,
+        feedback_json TEXT,
+        session_id TEXT,
+        input_hash TEXT,
+        prompt_hash TEXT,
         created_at INTEGER
+      )`,
+      `CREATE TABLE IF NOT EXISTS analytics_events (
+        event_id TEXT PRIMARY KEY,
+        name TEXT,
+        occurred_at INTEGER,
+        workspace_id TEXT,
+        app_session_id TEXT,
+        session_id TEXT,
+        run_id TEXT,
+        audit_id TEXT,
+        draft_id TEXT,
+        schema_version INTEGER,
+        properties_json TEXT
+      )`,
+      `CREATE INDEX IF NOT EXISTS idx_analytics_events_name_time ON analytics_events (name, occurred_at)`,
+      `CREATE INDEX IF NOT EXISTS idx_analytics_events_session_time ON analytics_events (session_id, occurred_at)`,
+      `CREATE TABLE IF NOT EXISTS agent_runs (
+        run_id TEXT PRIMARY KEY,
+        session_id TEXT,
+        started_at INTEGER,
+        ended_at INTEGER,
+        outcome TEXT,
+        trigger TEXT,
+        stop_code TEXT,
+        input_hash TEXT,
+        candidate_hash TEXT,
+        prompt_hashes_json TEXT,
+        models_json TEXT,
+        contract_version TEXT,
+        app_version TEXT,
+        total_tokens INTEGER,
+        latency_ms INTEGER,
+        write_count INTEGER,
+        gate_block_count INTEGER,
+        rework_round INTEGER,
+        report_json TEXT
       )`,
       `CREATE TABLE IF NOT EXISTS generated_drafts (
         id TEXT PRIMARY KEY,
@@ -82,6 +122,15 @@ export async function initDb(): Promise<void> {
     for (const migration of migrations) {
       await db.execute(migration);
     }
+    const auditColumns = await db.select<{ name: string }[]>('PRAGMA table_info(audit_records)');
+    const auditColumnNames = new Set(auditColumns.map((column) => column.name));
+    if (!auditColumnNames.has('usage_json')) await db.execute('ALTER TABLE audit_records ADD COLUMN usage_json TEXT');
+    if (!auditColumnNames.has('latency_ms')) await db.execute('ALTER TABLE audit_records ADD COLUMN latency_ms INTEGER');
+    if (!auditColumnNames.has('model_name')) await db.execute('ALTER TABLE audit_records ADD COLUMN model_name TEXT');
+    if (!auditColumnNames.has('feedback_json')) await db.execute('ALTER TABLE audit_records ADD COLUMN feedback_json TEXT');
+    if (!auditColumnNames.has('session_id')) await db.execute('ALTER TABLE audit_records ADD COLUMN session_id TEXT');
+    if (!auditColumnNames.has('input_hash')) await db.execute('ALTER TABLE audit_records ADD COLUMN input_hash TEXT');
+    if (!auditColumnNames.has('prompt_hash')) await db.execute('ALTER TABLE audit_records ADD COLUMN prompt_hash TEXT');
     console.log('[DB] Migrations complete, seeding templates...');
     await seedBuiltinTemplates();
     console.log('[DB] Initialization complete!');
