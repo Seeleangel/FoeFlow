@@ -1,6 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
-import { runEditorialController, type EditorialModelPort } from '../editorialController';
-import { createEditorialSession, hashText, ToolResultSchema, type EditorialSession, type ToolResult } from '../editorialTypes';
+import { runEditorialController, type EditorialModelPort, allowedActions } from '../editorialController';
+import { createEditorialSession, hashText, ToolResultSchema, DEFAULT_RUN_BUDGET, type EditorialSession, type ToolResult } from '../editorialTypes';
+import { prepareAuditOnlySession } from '../editorialAuditOnly';
+import type { AuditRecord } from '@/types';
+import { auditIssueId, updateIssueFeedback, withAuditIssueIds } from '../auditFeedback';
+import { computeQuality } from '../analyticsQuality';
+import { buildGoldenArticles } from '../goldenExport';
 import { parseDraftArtifact } from '../editorialDocument';
 
 const noSources = { search: vi.fn(async () => []), read: vi.fn(async () => undefined) };
@@ -226,5 +231,35 @@ describe('editorial audit tool', () => {
     expect(outcome.session.lastRun?.stop?.code).toBe('no_progress');
     expect(stages).not.toContain('audit');
     expect(results.filter(result => result.tool === 'audit' && result.status === 'rejected')).toHaveLength(2);
+  });
+
+  it('locks audit_only to one persisted report with zero writes even for blocking issues', async () => {
+    const session = input();
+    prepareAuditOnlySession(session, '# 原稿标题\n请登陆平台报名。');
+    const records: AuditRecord[] = [];
+    const stages: string[] = [];
+    const model: EditorialModelPort = async ({ stage }) => {
+      stages.push(stage);
+      if (stage === 'write') throw new Error('audit_only_write_attempt');
+      if (stage === 'audit') return {
+        content: JSON.stringify([{ ruleId: 'typo', dimension: 'text', severity: 'blocker', location: '登陆平台', message: '用词错误', suggestion: '改为登录' }]),
+        usage: { promptTokens: 8, completionTokens: 2, totalTokens: 10 }, latencyMs: 42, modelName: 'audit-model', responseModelName: 'audit-model-v2',
+      };
+      throw new Error('fixture_error:' + stage);
+    };
+    const outcome = await runEditorialController({ session, model, signal: signal(), sources: noSources, onAuditRecord: async record => { records.push(record); } });
+    expect(outcome.type).toBe('draft');
+    expect(stages.filter(stage => stage === 'write')).toHaveLength(0);
+    expect(outcome.session.candidate).toMatchObject({ origin: 'user', bodyMarkdown: '请登陆平台报名。' });
+    expect(outcome.session.lastRun?.stop).toBeUndefined();
+    expect(allowedActions(outcome.session, DEFAULT_RUN_BUDGET)).toEqual(['audit']);
+    expect(records).toHaveLength(1);
+    expect(records[0]).toMatchObject({ inputType: 'text', sessionId: session.sessionId, inputHash: session.candidate!.contentHash, latencyMs: 42, modelName: 'audit-model', usage: { totalTokens: 10 } });
+    expect(records[0].promptHash).toMatch(/^[a-f0-9]{64}$/);
+    expect(records[0].resultJson.issues[0]).toMatchObject({ ruleId: 'typo', severity: 'high', location: '登陆平台' });
+    const compatible = { ...records[0], resultJson: { ...records[0].resultJson, issues: withAuditIssueIds(records[0].resultJson.issues) } };
+    compatible.feedback = updateIssueFeedback({}, auditIssueId(compatible.resultJson.issues[0]), 'accepted');
+    expect(computeQuality([compatible], [])).toMatchObject({ totalIssues: 1, markedIssues: 1, coverage: 1 });
+    expect(buildGoldenArticles([compatible], [compatible.id])[0].expectedIssues).toEqual([{ ruleId: 'typo', severity: 'high', excerpt: '登陆平台', note: '用词错误' }]);
   });
 });

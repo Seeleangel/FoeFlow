@@ -17,17 +17,20 @@ import { getAllThemes, getDefaultTheme } from './themeLoader';
 import { buildAuditPrompt } from './apiClient';
 import { parseAuditResult } from './auditParser';
 import { DEFAULT_PROMPTS } from './promptStorage';
+import { createFreeLayoutStamp } from './freeLayout';
 import { startAgentRun, finishAgentRun } from './analytics';
-import { AUDIT_RULE_IDS } from '@/types';
+import { saveAuditRecord } from './auditStorage';
+import { AUDIT_RULE_IDS, type AuditRecord } from '@/types';
 import { DEFAULT_RUN_BUDGET, RunBudgetSchema, ToolActionSchema, ReviewStampSchema, EditorialNoteSchema, gateEffectOf, hashText, stableJson, sameEntitySet, currentInputKey, sameInputKey, artifactNotesKey, type EditorialSession, type EditorialOutcome, type EditorialToolEvent, type ToolAction, type ToolResult, type RunBudget, type GateReport, type LoadedSource, type EditorialNote, type ReviewStamp, type AuditToolResult } from './editorialTypes';
 import type { ModelCallRecord, ModelCallMetadata, RunReport, StopRecord } from './editorialTypesV3';
-export type EditorialStage = 'preflight' | 'extract' | 'decide' | 'write' | 'audit' | 'review' | 'repair' | 'mapping';
+export type EditorialStage = 'preflight' | 'extract' | 'decide' | 'write' | 'audit' | 'review' | 'layout' | 'repair' | 'mapping';
 export type EditorialModelResult = string | ({ content: string } & ModelCallMetadata);
 export type EditorialModelPort = (request: { stage: EditorialStage; data: Record<string, unknown> }, signal: AbortSignal) => Promise<EditorialModelResult>;
 export interface ControllerOptions {
   session: EditorialSession; model: EditorialModelPort; signal: AbortSignal; sources?: SourcePort; budget?: Partial<RunBudget>;
-  template?: { name: string; structureJson: Record<string, unknown> }; runId?: string; now?: () => number; isCurrent?: () => boolean;
+  template?: { name: string; structureJson: Record<string, unknown> }; runId?: string; now?: () => number; isCurrent?: () => boolean; layoutMode?: 'free' | 'template';
   onEvent?: (event: EditorialToolEvent) => void; onCheckpoint?: (session: EditorialSession) => void; onToolResult?: (result: ToolResult) => void; onStep?: (label: string) => void;
+  onAuditRecord?: (record: AuditRecord) => Promise<void>;
   /** Retry after a structured stop: reuse the persisted contract instead of re-planning it. */
   resumeFromStop?: boolean;
 }
@@ -43,6 +46,7 @@ export function canHandoff(s: EditorialSession): GateReport {
   gate.blockers = [...new Set(gate.blockers)]; return gate;
 }
 export function allowedActions(s: EditorialSession, budget: RunBudget, auditedContentHash?: string, retryFailedAudit = false): ToolAction['tool'][] {
+  if (s.mode === 'audit_only') return s.candidate && budget.modelCalls > 0 && (auditedContentHash !== s.candidate.contentHash || retryFailedAudit) ? ['audit'] : [];
   const actions: ToolAction['tool'][] = [];
   if (budget.searches > 0) actions.push('search');
   if (s.task.requiredSources.some(source => !sourceRequirementSatisfied(s, source) && !sourceWaiver(s, source.id))) actions.push('read');
@@ -114,7 +118,7 @@ function normalizeAction(raw: Record<string, unknown>, s: EditorialSession): Too
     }
     case 'read': return ToolActionSchema.parse({ tool: 'read', documentId: raw.documentId, sourceRequirementId: raw.sourceRequirementId, ...(raw.range ? { range: raw.range } : {}) });
     case 'audit': case 'review': case 'submit': return { tool: raw.tool };
-    case 'layout': return ToolActionSchema.parse({ tool: 'layout', themeId: raw.themeId ?? raw.theme ?? getDefaultTheme().name });
+    case 'layout': return ToolActionSchema.parse({ tool: 'layout', ...(raw.themeId || raw.theme ? { themeId: raw.themeId ?? raw.theme } : {}) });
     default: throw new Error('unknown_tool');
   }
 }
@@ -334,7 +338,7 @@ export async function runEditorialController(options: ControllerOptions): Promis
     const ids = s.candidate
       ? validateAcceptance(s).checks.filter(check => check.status === 'fail' && s.task.criteria.some(criterion => criterion.id === check.criterionId)).map(check => check.criterionId)
       : [];
-    return [...ids, ...currentAuditBlocking().map((issue, index) => 'audit:' + (issue.ruleId ?? 'unassigned') + ':' + index)];
+    return [...ids, ...(s.mode === 'audit_only' ? [] : currentAuditBlocking()).map((issue, index) => 'audit:' + (issue.ruleId ?? 'unassigned') + ':' + index)];
   };
   const markConstraintBudgetExhausted = () => {
     const gaps = deriveGaps(s);
@@ -342,6 +346,7 @@ export async function runEditorialController(options: ControllerOptions): Promis
     if (!sameEntitySet(s.gaps, next)) emit([{ type: 'gaps_updated', gaps: next }]);
   };
   const deterministicNext = (): ToolAction | 'ready' | undefined => {
+    if (s.mode === 'audit_only') return s.candidate && auditNeedsReview() && remaining().modelCalls > 0 ? { tool: 'audit' } : undefined;
     const source = s.task.requiredSources.find(item => !sourceWaiver(s, item.id) && !sourceRequirementSatisfied(s, item) && !attemptedRequired.has(item.id));
     if (source) return { tool: 'read', documentId: source.selector.documentId ?? source.id, sourceRequirementId: source.id };
     const askable = openGaps(s).filter(gap => gap.state === 'open' && isAskableGap(gap));
@@ -350,14 +355,31 @@ export async function runEditorialController(options: ControllerOptions): Promis
     if (s.candidate && auditNeedsReview() && remaining().modelCalls > 0) return { tool: 'audit' };
     if (s.candidate && currentAuditBlocking().length && remaining().modelCalls > 0 && !openGaps(s).length) return { tool: 'write', instructions: '修复审核发现的高危问题', repairCriterionIds: failedConstraintIds() };
     if (s.candidate && (!s.review || !sameInputKey(s.review.inputKey, currentInputKey(s)))) return { tool: 'review' };
-    if (s.candidate && (!s.layout || s.layout.contentHash !== s.candidate.contentHash)) return { tool: 'layout', themeId: getDefaultTheme().name };
+    if (s.candidate && (!s.layout || s.layout.contentHash !== s.candidate.contentHash)) return { tool: 'layout' };
     if (!canHandoff(s).blockers.length) return 'ready';
     return undefined;
   };
-  const layout = (themeId?: string) => {
+  const layout = async (themeId?: string) => {
     const projected = makePublicDocument(s); if (!projected.document) { toolResult('layout', 'rejected', 'public_projection_blocked'); return; }
-    const theme = getAllThemes().find(theme => theme.name === themeId) ?? getDefaultTheme();
-    emit([{ type: 'layout_recorded', layout: renderPublicDocument(projected.document, theme) }]); toolResult('layout', 'progress', 'layout_recorded');
+    if (themeId || options.layoutMode === 'template') {
+      const theme = getAllThemes().find(theme => theme.name === (themeId ?? getDefaultTheme().name)) ?? getDefaultTheme();
+      emit([{ type: 'layout_recorded', layout: renderPublicDocument(projected.document, theme) }]); toolResult('layout', 'progress', 'layout_recorded_template');
+      return true;
+    }
+    let stamp;
+    try {
+      const raw = await ask('layout', { document: projected.document, instructions: '直接输出一个 article HTML；不得改写任何正文文字。' });
+      try {
+        if (!raw.includes('<')) throw new Error('invalid_layout');
+        stamp = createFreeLayoutStamp(raw, projected.document).layout;
+      } catch {
+        stamp = { ...renderPublicDocument(projected.document, getDefaultTheme()), repairCount: 1, fallbackReason: 'invalid_layout' as const };
+      }
+    } catch (error) {
+      if (signal.aborted || error instanceof Error && error.name === 'AbortError') throw error;
+      stamp = { ...renderPublicDocument(projected.document, getDefaultTheme()), repairCount: 1, fallbackReason: 'layout_model_failed' as const };
+    }
+    emit([{ type: 'layout_recorded', layout: stamp }]); toolResult('layout', 'progress', 'layout_recorded:repaired_' + (stamp.repairCount ?? 0));
     return true;
   };
   /**
@@ -367,7 +389,7 @@ export async function runEditorialController(options: ControllerOptions): Promis
   const runDeterministicPipeline = async (): Promise<EditorialOutcome | undefined> => {
     const fallback = deterministicNext();
     if (fallback && fallback !== 'ready' && fallback.tool === 'review') await review();
-    if (s.candidate && (!s.layout || s.layout.contentHash !== s.candidate.contentHash)) layout();
+    if (s.candidate && (!s.layout || s.layout.contentHash !== s.candidate.contentHash)) await layout();
     return finish();
   };
   const describeDraftFailure = (raw: string, diagnostics: import('./editorialTypes').Diagnostics[]): string => {
@@ -406,7 +428,25 @@ export async function runEditorialController(options: ControllerOptions): Promis
       modelName: lastModelMetadata.modelName ?? null,
       responseModelName: lastModelMetadata.responseModelName ?? null,
     };
-    if (result.parseStatus === 'failed') auditGate.pending = true;
+    try {
+      await (options.onAuditRecord ?? saveAuditRecord)({
+        id: `audit-${s.activeRunId}-${auditAttempts}`,
+        inputType: 'text',
+        inputContent: candidate.title + '\n' + candidate.bodyMarkdown,
+        resultJson: parsed,
+        usage: result.usage,
+        latencyMs: result.latencyMs,
+        modelName: result.modelName,
+        feedback: {},
+        sessionId: s.sessionId,
+        inputHash: candidate.contentHash,
+        promptHash: hashText(prompt),
+        createdAt: now(),
+      });
+    } catch (error) { console.error('[audit] record save failed:', error); }
+    guard();
+    if (s.mode === 'audit_only') auditGate = { pending: false, issues: [] };
+    else if (result.parseStatus === 'failed') auditGate.pending = true;
     else auditGate = { pending: false, issues: result.issues.filter(issue => issue.severity === 'high') };
     auditState = { contentHash: candidate.contentHash, result };
     if (result.filteredOutCount > 0) {
@@ -486,11 +526,21 @@ export async function runEditorialController(options: ControllerOptions): Promis
     // Human checks may have revised the task; the stamp must bind the current input key.
     stamp = { ...stamp, inputKey: currentInputKey(s) };
     repairReview=stamp; emit([{ type: 'review_recorded', review: stamp }]); toolResult('review', 'progress', 'review_recorded');
-    if (!stamp.blocking.length && !stamp.issues.some(issue => issue.severity === 'blocking')) layout();
+    if (!stamp.blocking.length && !stamp.issues.some(issue => issue.severity === 'blocking')) await layout();
   };
   try {
     guard();
     s = ensureQuestionState(s);
+    if (s.mode === 'audit_only') {
+      if (!s.candidate) return stop('audit_requires_candidate');
+      await audit();
+      if (currentAudit() && currentAudit()?.parseStatus !== 'failed') {
+        s = { ...s, phase: 'pending_confirmation' };
+        closeRun('ready');
+        return { type: 'draft', session: s, artifact: s.candidate!, handoff: { status: 'pending' } };
+      }
+      return stop('audit_parse_failed');
+    }
     let skipPreflight = !!options.resumeFromStop && taskContractValid(s) && !latestUnprocessedEditorMessage(s);
     const turnMessage = latestUnprocessedEditorMessage(s);
     if (turnMessage) {
@@ -701,7 +751,7 @@ export async function runEditorialController(options: ControllerOptions): Promis
         }
       } else if (action.tool === 'audit') actionProgress = await audit();
       else if (action.tool === 'review') await review();
-      else if (action.tool === 'layout') actionProgress = !!layout(action.themeId);
+      else if (action.tool === 'layout') actionProgress = !!await layout(action.themeId);
       else { const ready = finish(); if (ready) return ready; toolResult('submit', 'rejected', 'delivery_gate_blocked'); }
       updateGaps(); const fingerprint = qualityFingerprint(s),quality=qualityMarks(s);
       const improved=[...quality.good].some(mark=>!previousQuality.good.has(mark))||[...previousQuality.bad].some(mark=>!quality.bad.has(mark));
@@ -711,7 +761,7 @@ export async function runEditorialController(options: ControllerOptions): Promis
       if (stalls >= Math.max(1, config.maxNoProgress)) {
         if (s.candidate && !openGaps(s).length) {
           if (!s.review || !sameInputKey(s.review.inputKey, currentInputKey(s))) await review();
-          if (s.candidate && (!s.layout || s.layout.contentHash !== s.candidate.contentHash)) layout();
+          if (s.candidate && (!s.layout || s.layout.contentHash !== s.candidate.contentHash)) await layout();
           const ready = finish(); if (ready) return ready;
         }
         return stop('no_progress');

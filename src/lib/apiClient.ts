@@ -168,19 +168,6 @@ ${styleSection}
 4. 在需要配图的位置标注【此处配图：配图说明】`;
 }
 
-export async function buildCoCreationPrompt(
-  templateName: string,
-  structureJson: Record<string, unknown>,
-  styleGuidance?: string
-): Promise<string> {
-  const templates = await loadPromptTemplates();
-  return applyPromptTemplate(templates.coCreationPrompt, {
-    templateName,
-    structureJson: JSON.stringify(structureJson),
-    styleSection: styleGuidance || '',
-  });
-}
-
 export async function callSchoolLLMWithImage(
   textPrompt: string,
   base64Image: string

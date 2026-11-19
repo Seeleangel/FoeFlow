@@ -12,7 +12,7 @@ describe('WelcomeModal', () => {
   it('advances to step 2 when clicking next', () => {
     render(<WelcomeModal onClose={vi.fn()} />)
     fireEvent.click(screen.getByRole('button', { name: /下一步/i }))
-    expect(screen.getByText('审核台')).toBeInTheDocument()
+    expect(screen.getByText('Agent 审核')).toBeInTheDocument()
     expect(screen.getByText('生成器')).toBeInTheDocument()
   })
 
@@ -34,7 +34,7 @@ describe('WelcomeModal keyboard navigation', () => {
     act(() => {
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))
     })
-    expect(screen.getByText('审核台')).toBeInTheDocument()
+    expect(screen.getByText('Agent 审核')).toBeInTheDocument()
   })
 
   it('handles ArrowRight to advance and ArrowLeft to go back', () => {
@@ -42,7 +42,7 @@ describe('WelcomeModal keyboard navigation', () => {
     act(() => {
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight' }))
     })
-    expect(screen.getByText('审核台')).toBeInTheDocument()
+    expect(screen.getByText('Agent 审核')).toBeInTheDocument()
 
     act(() => {
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft' }))

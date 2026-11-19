@@ -1,0 +1,38 @@
+[
+  {
+    "id": "reading-day",
+    "title": "春季读书会",
+    "text": "欢迎同学参加周五的阅读分享。\n请携带学生证入场。",
+    "mockHtml": "<article style=\"max-width:600px;margin:0 auto\"><h1>春季读书会</h1><p>欢迎同学参加周五的阅读分享。</p><p>请携带学生证入场。</p></article>"
+  },
+  {
+    "id": "xss-event",
+    "title": "校园活动通知",
+    "text": "活动将在本周五举行。\n地点为学生活动中心。",
+    "mockHtml": "<article onclick=\"alert(1)\"><h1>校园活动通知</h1><script>alert(2)</script><p>活动将在本周五举行。</p><p>地点为学生活动中心。</p></article>"
+  },
+  {
+    "id": "invalid-style",
+    "title": "讲座安排",
+    "text": "主题为教育研究方法。\n请提前十分钟到场。",
+    "mockHtml": "<article><h1>讲座安排</h1><p style=\"position:fixed;color:#333;background-image:url(https://bad.invalid)\">主题为教育研究方法。</p><p>请提前十分钟到场。</p></article>"
+  },
+  {
+    "id": "changed-copy",
+    "title": "报名提醒",
+    "text": "报名截止时间为周五下午五点。\n逾期不再接受报名。",
+    "mockHtml": "<article><h1>报名提醒</h1><p>报名截止时间为周五下午六点。</p><p>逾期不再接受报名。</p></article>"
+  },
+  {
+    "id": "unsupported-markup",
+    "title": "课程复盘",
+    "text": "本节课讨论了阅读策略。\n同学完成了小组复盘。",
+    "mockHtml": "<video controls><source src=\"movie.mp4\"></video><article><h1>课程复盘</h1><custom-tag>本节课讨论了阅读策略。</custom-tag><p>同学完成了小组复盘。</p></article>"
+  },
+  {
+    "id": "heading-and-quote",
+    "title": "教研记录",
+    "text": "## 观摩笔记\n> 阅读从真实问题开始。\n教师继续完善课堂任务。",
+    "mockHtml": "<article><h1>教研记录</h1><h2>## 观摩笔记</h2><blockquote>&gt; 阅读从真实问题开始。</blockquote><p>教师继续完善课堂任务。</p></article>"
+  }
+]

@@ -58,23 +58,6 @@ export default function TemplatesTab({
         </div>
       </div>
 
-      {/* 对话共创 */}
-      <div className="border border-stone-200 rounded-xl bg-white overflow-hidden">
-        <div className="px-5 py-3 bg-stone-50 border-b border-stone-100 flex items-center gap-2">
-          <Bot className="w-4 h-4 text-blue-600" />
-          <h3 className="font-semibold text-stone-800 text-sm">对话共创智能体</h3>
-          <span className="text-xs text-stone-400 ml-2">{`{templateName}`} {`{structureJson}`} {`{styleSection}`}</span>
-        </div>
-        <div className="p-4">
-          <Textarea
-            value={prompts.coCreationPrompt}
-            onChange={(e) => onPromptsChange({ ...prompts, coCreationPrompt: e.target.value })}
-            rows={8}
-            className="resize-y text-sm font-mono leading-relaxed"
-          />
-        </div>
-      </div>
-
       {/* 文章审核 */}
       <div className="border border-stone-200 rounded-xl bg-white overflow-hidden">
         <div className="px-5 py-3 bg-stone-50 border-b border-stone-100 flex items-center gap-2">

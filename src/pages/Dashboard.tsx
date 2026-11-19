@@ -5,11 +5,12 @@ import { SketchStar, SketchEllipse, SketchWiggle, SketchDots } from '@/component
 import { MagnifierIcon, QuillIcon, FolderIcon } from '@/components/dashboard/NavIcons';
 
 interface DashboardProps {
-  onNavigate: (page: 'audit' | 'generator' | 'library' | 'settings' | 'inbox') => void;
+  onNavigate: (page: 'generator' | 'library' | 'settings' | 'inbox') => void;
+  onAuditOnly: () => void;
 }
 
 /* ── 主页面 ── */
-export default function Dashboard({ onNavigate }: DashboardProps) {
+export default function Dashboard({ onNavigate, onAuditOnly }: DashboardProps) {
   const [mounted, setMounted] = useState(false);
 
   const hour = new Date().getHours();
@@ -170,7 +171,7 @@ export default function Dashboard({ onNavigate }: DashboardProps) {
         ].map((item) => (
           <button
             key={item.page}
-            onClick={() => onNavigate(item.page)}
+            onClick={() => item.page === 'audit' ? onAuditOnly() : onNavigate(item.page)}
             className="group flex flex-col items-center gap-2 text-stone-400 hover:text-red-500 transition-colors duration-300"
           >
             <div className="relative w-12 h-12 flex items-center justify-center">

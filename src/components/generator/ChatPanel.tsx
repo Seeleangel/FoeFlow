@@ -2,7 +2,7 @@ import { isWebApp } from '@/lib/platform';
 import { useEffect, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
-import { Sparkles, User, Send, History, Plus, FileText, X } from 'lucide-react';
+import { Sparkles, User, Send, History, Plus, X } from 'lucide-react';
 import TypewriterText from '@/components/TypewriterText';
 import { getDateBasedSuggestions, getCachedSuggestions, prefetchSuggestions } from '@/lib/dateSuggestions';
 import { QuestionBatchCard } from './QuestionBatchCard';
@@ -31,11 +31,8 @@ interface ChatPanelProps {
   onLoadSession: (id: string) => void;
   onDeleteSession: (id: string, e: React.MouseEvent) => void;
   onToggleHistory: () => void;
-  onGeneratePreview: (content: string) => void;
-  allowMessagePreview: boolean;
   onRetry: () => void;
   onPreviewInput?: () => void;
-  onLayoutTagClick?: (tag: string) => void;
   activeBatch?: QuestionBatch;
   onQuestionSubmit?: (payload: { batchId: string; slots: { gapId: string; optionId?: string; value?: string; choice?: AnswerChoice }[]; text: string; bubbleText?: string }) => void;
   notice?: string;
@@ -45,32 +42,12 @@ function formatTime(date: Date) {
   return date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
 }
 
-const LAYOUT_TAGS_MARKER = '__LAYOUT_TAGS__:';
-
-const parseLayoutTags = (content: string): { text: string; tags: string[] } | null => {
-  const idx = content.indexOf(LAYOUT_TAGS_MARKER);
-  if (idx === -1) return null;
-  const text = content.substring(0, idx).trim();
-  const tagsStr = content.substring(idx + LAYOUT_TAGS_MARKER.length).trim();
-  const tags = tagsStr.split(',').map((t) => t.trim()).filter(Boolean);
-  return { text, tags };
-};
-
-const TAG_LABEL_MAP: Record<string, string> = {
-  '颜色': '颜色方面不满意，',
-  '间距': '间距方面不满意，',
-  '结构': '排版结构方面不满意，',
-  '装饰': '装饰元素方面不满意，',
-  '字体': '字体方面不满意，',
-  '全都不满意': '全都不满意',
-};
-
 export default function ChatPanel({
   messages, inputValue, loading, pipelineLoading,
   showHistory, sessions, currentSessionId, chatScrollRef,
   chatError, onInputChange, onSend, onNewSession, onLoadSession,
-  onDeleteSession, onToggleHistory, onGeneratePreview, allowMessagePreview, onRetry,
-  onLayoutTagClick, onPreviewInput, activeBatch, onQuestionSubmit, notice,
+  onDeleteSession, onToggleHistory, onRetry,
+  onPreviewInput, activeBatch, onQuestionSubmit, notice,
 }: ChatPanelProps) {
   const historyRef = useRef<HTMLDivElement>(null);
 
@@ -102,15 +79,6 @@ export default function ChatPanel({
   const scrollToBottom = () => {
     if (chatScrollRef.current) {
       chatScrollRef.current.scrollTop = chatScrollRef.current.scrollHeight;
-    }
-  };
-
-  const handleTagClick = (tag: string) => {
-    if (tag === '全都不满意') {
-      onLayoutTagClick?.(tag);
-    } else {
-      const label = TAG_LABEL_MAP[tag] || `${tag}方面不满意，`;
-      onInputChange(label);
     }
   };
 
@@ -176,7 +144,7 @@ export default function ChatPanel({
             <div className="w-20 h-20 rounded-2xl bg-gradient-to-br from-brand-100 to-brand-50 flex items-center justify-center mx-auto mb-6 shadow-md animate-pulse-slow">
               <Sparkles className="w-10 h-10 text-brand-600 animate-sparkle" />
             </div>
-            <p className="text-lg font-semibold text-stone-700">开始对话共创</p>
+            <p className="text-lg font-semibold text-stone-700">开始创作</p>
             <p className="text-sm text-stone-500 mt-2 mb-8 max-w-md mx-auto">描述你的需求，我会根据模板结构一步步帮你完善推文内容</p>
             <div className="flex flex-col gap-2.5 max-w-lg mx-auto">
               {suggestions.map((suggestion, idx) => (
@@ -209,37 +177,8 @@ export default function ChatPanel({
                     m.role === 'user' ? 'bg-gradient-to-br from-red-500 to-red-600 text-white rounded-br-md shadow-md shadow-red-100/50'
                     : 'bg-white border border-stone-200 text-stone-800 rounded-bl-md shadow-sm'
                   }`}>
-                    {(() => {
-                      const tagData = m.role === 'assistant' ? parseLayoutTags(m.content) : null;
-                      if (tagData) {
-                        return (
-                          <>
-                            {!m.isHistorical ? <TypewriterText text={tagData.text} onUpdate={scrollToBottom} /> : tagData.text}
-                            <div className="flex flex-wrap gap-1.5 mt-2.5">
-                              {tagData.tags.map((tag) => (
-                                <button
-                                  key={tag}
-                                  onClick={() => handleTagClick(tag)}
-                                  className="text-[11px] px-2.5 py-1 rounded-md border border-stone-200 bg-stone-50 text-stone-600 hover:bg-stone-100 hover:border-stone-300 hover:text-stone-800 transition-all duration-200 cursor-pointer"
-                                >
-                                  {tag}
-                                </button>
-                              ))}
-                            </div>
-                          </>
-                        );
-                      }
-                      return m.role === 'assistant' && !m.isHistorical ? <TypewriterText text={m.content} onUpdate={scrollToBottom} /> : m.content;
-                    })()}
+                    {m.role === 'assistant' && !m.isHistorical ? <TypewriterText text={m.content} onUpdate={scrollToBottom} /> : m.content}
                   </div>
-                  {allowMessagePreview && m.role === 'assistant' && m.content.length > 50 && !m.content.includes(LAYOUT_TAGS_MARKER) && (
-                    <div className="flex gap-2 mt-2">
-                      <button onClick={() => onGeneratePreview(m.content)}
-                        className="text-xs text-brand-600 hover:text-brand-700 transition-all duration-200 font-medium hover:underline flex items-center gap-1 group">
-                        <FileText className="w-3 h-3 transition-transform group-hover:scale-110" /> 生成预览
-                      </button>
-                    </div>
-                  )}
                 </div>
               </div>
             ))}

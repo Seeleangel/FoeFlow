@@ -2,10 +2,10 @@ import { useState } from 'react';
 import type { WebAccount } from './WebAccountGate';
 import { showToast } from './ui/toaster';
 import { isWebApp, publicAsset } from '@/lib/platform';
-import { FileCheck, PenTool, Library, Settings, Home, Mail, LogOut } from 'lucide-react';
+import { PenTool, Library, Settings, Home, Mail, LogOut } from 'lucide-react';
 
 interface LayoutProps {
-  current: 'dashboard' | 'audit' | 'generator' | 'library' | 'settings' | 'inbox';
+  current: 'dashboard' | 'generator' | 'library' | 'settings' | 'inbox';
   onNavigate: (page: LayoutProps['current']) => void;
   children: React.ReactNode;
   account?: WebAccount;
@@ -14,8 +14,7 @@ interface LayoutProps {
 const NAV_ITEMS = [
   { id: 'dashboard', label: '仪表盘', icon: Home },
   { id: 'inbox', label: '邮件箱', icon: Mail },
-  { id: 'audit', label: '审核台', icon: FileCheck },
-  { id: 'generator', label: '生成器', icon: PenTool },
+  { id: 'generator', label: '创作 Agent', icon: PenTool },
 
   { id: 'library', label: '工作台', icon: Library },
   { id: 'settings', label: '设置', icon: Settings },
@@ -54,7 +53,7 @@ export default function Layout({ current, onNavigate, children, account }: Layou
         </div>
 
         {/* 导航菜单 - 可滚动 */}
-        <nav aria-label="工作区导航" className={isWebApp ? "grid grid-cols-6 gap-1 p-2 sm:block sm:flex-1 sm:p-3 sm:space-y-1 sm:overflow-y-auto" : "flex-1 p-3 space-y-1 overflow-y-auto"}>
+        <nav aria-label="工作区导航" className={isWebApp ? "grid grid-cols-5 gap-1 p-2 sm:block sm:flex-1 sm:p-3 sm:space-y-1 sm:overflow-y-auto" : "flex-1 p-3 space-y-1 overflow-y-auto"}>
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const isActive = current === item.id;

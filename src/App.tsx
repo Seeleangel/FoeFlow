@@ -4,7 +4,6 @@ import { track, APP_VERSION } from '@/lib/analytics';
 import Layout from '@/components/Layout';
 import Dashboard from '@/pages/Dashboard';
 import Settings from '@/pages/Settings';
-import AuditStation from '@/pages/AuditStation';
 import Library from '@/pages/Library';
 import Generator from '@/pages/Generator';
 import WebInbox from '@/pages/WebInbox';
@@ -36,12 +35,14 @@ function Workspace({ account }: { account?: WebAccount }) {
   const [ready, setReady] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [page, setPage] = useState<Parameters<typeof Layout>[0]['current']>(() => window.location.hash === '#mail' ? 'inbox' : 'dashboard');
+  const [auditOnlyLaunch, setAuditOnlyLaunch] = useState(false);
 
   // Page transition state
   const [displayPage, setDisplayPage] = useState(page);
   const [pageFading, setPageFading] = useState(false);
   const navigateTo = (newPage: Parameters<typeof Layout>[0]['current']) => {
     if (newPage === displayPage || pageFading) return;
+    if (newPage !== 'generator') setAuditOnlyLaunch(false);
     setPage(newPage);
     void track('page_viewed', { page: newPage }).catch(console.error);
     if (newPage === 'inbox' || window.location.hash === '#mail') {
@@ -94,15 +95,14 @@ function Workspace({ account }: { account?: WebAccount }) {
             opacity: pageFading ? 0 : 1,
             transition: 'opacity 0.15s ease-out',
           }}>
-            {displayPage === 'dashboard' && <Dashboard onNavigate={(p) => navigateTo(p)} />}
+            {displayPage === 'dashboard' && <Dashboard onNavigate={(p) => navigateTo(p)} onAuditOnly={() => { setAuditOnlyLaunch(true); navigateTo('generator'); }} />}
             {displayPage === 'settings' && <Settings onOpenMailbox={() => navigateTo('inbox')} />}
-            {displayPage === 'audit' && <AuditStation />}
             {displayPage === 'library' && (
               <Library
                 onNavigate={(p) => navigateTo(p as Parameters<typeof Layout>[0]['current'])}
               />
             )}
-            {displayPage === 'generator' && <Generator />}
+            {displayPage === 'generator' && <Generator auditOnlyLaunch={auditOnlyLaunch} />}
             {displayPage === 'inbox' && <WebInbox />}
           </div>
         </ErrorBoundary>

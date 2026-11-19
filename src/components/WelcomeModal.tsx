@@ -131,13 +131,13 @@ function Step2Features() {
             <div className="w-10 h-10 rounded-lg bg-red-50 flex items-center justify-center">
               <FileCheck className="w-5 h-5 text-red-600" />
             </div>
-            <h3 className="text-lg font-semibold text-stone-900">审核台</h3>
+            <h3 className="text-lg font-semibold text-stone-900">Agent 审核</h3>
           </div>
           <p className="text-sm text-stone-600 leading-relaxed mb-4">
-            粘贴秀米链接、上传截图或输入文字，一键检查推文中的文字错误、合规风险等问题。
+            在创作 Agent 中粘贴稿件，确认后只审核、不改动原文，并逐条采纳或驳回问题。
           </p>
           <div className="flex flex-wrap gap-2">
-            {['秀米链接', '截图上传', '纯文本'].map((tag) => (
+            {['纯审核', '原文不变', '逐条反馈'].map((tag) => (
               <span key={tag} className="px-2.5 py-1 bg-stone-100 text-stone-500 text-xs rounded-full">{tag}</span>
             ))}
           </div>
@@ -150,10 +150,10 @@ function Step2Features() {
             <h3 className="text-lg font-semibold text-stone-900">生成器</h3>
           </div>
           <p className="text-sm text-stone-600 leading-relaxed mb-4">
-            选择风格模板，快速生成或对话共创推文内容，输出可直接用于秀米的排版格式。
+            创作 Agent 完成写作、审核和自由 HTML 排版，输出可直接用于秀米的内容。
           </p>
           <div className="flex flex-wrap gap-2">
-            {['快速生成', '对话共创', 'Word 导出'].map((tag) => (
+            {['Agent 创作', '自由 HTML', 'Word 导出'].map((tag) => (
               <span key={tag} className="px-2.5 py-1 bg-stone-100 text-stone-500 text-xs rounded-full">{tag}</span>
             ))}
           </div>

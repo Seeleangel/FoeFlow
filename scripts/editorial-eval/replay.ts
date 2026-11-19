@@ -90,7 +90,7 @@ export async function runCase(c:EvalCase,o:RunCaseOptions):Promise<CaseResult>{
   const originTurn=++turn;let active=true;if(abort.signal.aborted)throw new DOMException('cancelled','AbortError');session=invalidateEditorialStamps(session);const id='editor-'+session.evidence.length;
   session.evidence.push({id,revision:1,text,contentHash:hashText(text),kind:'editor_message',provenance:{messageId:id},context:{scenario:'unknown'}});session.evidenceRevision++;session.revision++;
   try{
-   r.outcome=await runEditorialAgent({session,model,signal:abort.signal,sources,budget:o.budget,runId:'turn-'+hashText(o.runId+':'+session.revision).slice(0,24),onCheckpoint:s=>{if(active&&!finalized)checkpoint(s);},onToolResult:result=>{if(active&&!finalized)r.trace.push({type:'tool',turn:originTurn,result});}});session=r.outcome.session;execution.terminalObserved=true;
+   r.outcome=await runEditorialAgent({session,model,signal:abort.signal,sources,layoutMode:'template',budget:o.budget,runId:'turn-'+hashText(o.runId+':'+session.revision).slice(0,24),onCheckpoint:s=>{if(active&&!finalized)checkpoint(s);},onToolResult:result=>{if(active&&!finalized)r.trace.push({type:'tool',turn:originTurn,result});}});session=r.outcome.session;execution.terminalObserved=true;
    const reason='reason'in r.outcome?r.outcome.reason:undefined;r.trace.push({type:'turn_outcome',turn:originTurn,outcome:r.outcome.type,reason});
    if(reason==='deadline_exceeded'&&!r.modelFailures!.some(f=>f.turn===originTurn&&f.kind==='service'&&f.code==='model_port_aborted'))recordFailure({stage:'controller',turn:originTurn,attempt:0,kind:'service',code:'deadline_exceeded'});
   }finally{active=false;}

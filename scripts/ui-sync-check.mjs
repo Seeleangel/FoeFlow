@@ -15,7 +15,7 @@ async function makeClient() {
   const page = await context.newPage();
   page.on('pageerror', (e) => console.log('PAGEERROR', e.message));
   await page.goto(`${base}/foeflow/`);
-  await page.getByRole('button', { name: '生成器', exact: true }).waitFor({ timeout: 30000 });
+  await page.getByRole('button', { name: '创作 Agent', exact: true }).waitFor({ timeout: 30000 });
   return page;
 }
 async function sync(page) {

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { buildAuditPrompt, buildGenerationPrompt, buildCoCreationPrompt, callSchoolLLM } from '../../src/lib/apiClient';
+import { buildAuditPrompt, buildGenerationPrompt, callSchoolLLM } from '../../src/lib/apiClient';
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -25,18 +25,6 @@ describe('buildGenerationPrompt', () => {
     expect(prompt).toContain('活动通知模板');
     expect(prompt).toContain('春季读书会');
     expect(prompt).toContain('此处配图');
-  });
-});
-
-describe('buildCoCreationPrompt', () => {
-  it('should include template name and structure', async () => {
-    const prompt = await buildCoCreationPrompt('活动通知', { title: 'string' });
-    expect(prompt).toContain('活动通知');
-    expect(prompt).toContain('title');
-    expect(prompt).toContain('collectedInfo');
-    expect(prompt).toContain('严禁直接生成文章');
-    expect(prompt).toContain('markdown 代码块标记');
-    expect(prompt).toContain('后续管线处理');
   });
 });
 

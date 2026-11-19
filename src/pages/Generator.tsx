@@ -17,21 +17,18 @@ import { applyEditorTaskPatch } from '@/lib/editorialTask';
 import { editorialStopExplanation } from '@/lib/editorialStatus';
 import { runEditorialAgent, type EditorialHandoff } from '@/lib/editorialAgent';
 import { Button } from '@/components/ui/button';
-import { isAbortError, throwIfAborted } from '@/lib/agentRuntime';
-import { parseJsonObject, parseLayoutDirection } from '@/lib/agentValidation';
-import { useArticlePipeline } from '@/hooks/useArticlePipeline';
-import { useLayoutPipeline } from '@/hooks/useLayoutPipeline';
+import { isAbortError } from '@/lib/agentRuntime';
 import { getAllTemplates } from '@/lib/libraryStorage';
 import { seedBuiltinTemplates } from '@/lib/seedTemplates';
-import { gatherRequirements } from '@/lib/requirementAgent';
 import { buildHtmlArticle } from '@/lib/htmlBuilder';
 import { exportToDocx } from '@/lib/wordExport';
 import { getDefaultTheme } from '@/lib/themeLoader';
-import { analyzeArticleStyles } from '@/lib/articleStyleAnalyzer';
 import { saveDraft, saveConfirmedEditorialDraft } from '@/lib/draftStorage';
 import { AUTO_SAVE_DEBOUNCE_MS } from '@/lib/constants';
 import { track, contentHash } from '@/lib/analytics';
 import { deleteBusinessSession } from '@/lib/analyticsRetention';
+import { getAllAuditRecords, updateAuditFeedback } from '@/lib/auditStorage';
+import { classifyAuditOnlyIntent, prepareAuditOnlySession } from '@/lib/editorialAuditOnly';
 import { showToast } from '@/components/ui/toaster';
 import ChatPanel from '@/components/generator/ChatPanel';
 import PreviewPanel from '@/components/generator/PreviewPanel';
@@ -42,13 +39,7 @@ import {
 } from '@/lib/generatorSessionStorage';
 import type { GeneratorSessionState, PersistedSessionBase } from '@/lib/generatorSessionStorage';
 import type { StyleTemplate } from '@/types';
-import type { LayoutStrategy, LayoutDirection } from '@/types/layout';
-
-import type { WritingDirection } from '@/types/article';
-
-import { runLayoutAgent, classifyFeedbackIntent } from '@/lib/layoutAgent';
-
-type LayoutFeedbackState = 'idle' | 'awaitingFeedback' | 'awaitingDirection' | 'processing';
+import type { AuditRecord } from '@/types';
 
 interface ChatMessage {
   role: 'user' | 'assistant';
@@ -57,17 +48,18 @@ interface ChatMessage {
   isHistorical?: boolean;
 }
 
-export default function Generator() {
+export default function Generator({ auditOnlyLaunch = false }: { auditOnlyLaunch?: boolean }) {
+  const [auditOnlyMode, setAuditOnlyMode] = useState(auditOnlyLaunch);
+  const [auditRecords, setAuditRecords] = useState<AuditRecord[]>([]);
   const [templates, setTemplates] = useState<StyleTemplate[]>([]);
   const [selectedId, setSelectedId] = useState<string>('');
-  // 仅保留对话共创模式
+  // 仅保留创作 Agent 模式
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
   const [chatInput, setChatInput] = useState('');
   const [generatedText, setGeneratedText] = useState('');
   const [generatedHtml, setGeneratedHtml] = useState('');
   const [generatedTitle, setGeneratedTitle] = useState('');
   const [loading, setLoading] = useState(false);
-  const [creationMode, setCreationMode] = useState<'agent' | 'manual'>('agent');
   const [editorial, setEditorial] = useState<EditorialHandoff>();
   const [editorialProgress, setEditorialProgress] = useState('');
   const [confirming, setConfirming] = useState(false);
@@ -75,73 +67,6 @@ export default function Generator() {
   const confirmationInFlight = useRef(false);
   const sessionChanging = useRef(false);
   const { begin: beginChatRun, cancel: cancelChatRun } = useAgentRun();
-  const [layoutStrategy, setLayoutStrategy] = useState<LayoutStrategy | null>(null);
-  const [layoutHtml, setLayoutHtml] = useState<string>('');
-  const [layoutFeedbackState, setLayoutFeedbackState] = useState<LayoutFeedbackState>('idle');
-  // Smart article pipeline hook
-  const {
-    articleStage,
-    articleSpec,
-    articleDirections,
-    articleReview,
-    articleFixRounds,
-    articlePipelineLoading,
-    articleProgress,
-    setArticleStage,
-    launchArticlePipeline,
-    handleArticleDirectionSelect,
-    cancelArticlePipeline,
-  } = useArticlePipeline({
-    onArticleGenerated: (article, review, fixRounds) => {
-      const targetSession = sessionRef.current;
-      generateResultFromText(article).then(async () => {
-        if (targetSession !== sessionRef.current) return;
-        const articleMsg: ChatMessage = {
-          role: 'assistant',
-          content: article,
-          timestamp: new Date(),
-        };
-        setChatMessages((prev) => [...prev, articleMsg]);
-        showToast(
-          `文章已生成${review.passed ? '' : '，请检查自审未通过的内容'}${fixRounds > 0 ? `（修改 ${fixRounds} 轮）` : ''}`,
-          review.passed ? 'success' : 'warning'
-        );
-        // Auto-trigger layout pipeline
-        autoLayoutRef.current = true;
-        await handleLayoutAnalyze(article);
-      });
-    },
-    onError: (message: string) => {
-      showToast(message, 'error');
-    },
-  });
-  const {
-    layoutStage,
-    layoutProgress,
-    cancelLayoutPipeline,
-    styleSpec,
-    layoutDirections,
-    selectedDirection,
-    specLoading,
-    layoutError,
-    pipelineSnapshot,
-    setStyleSpec,
-    reset,
-    handleLayoutAnalyze,
-    handleDirectionSelect: handleLayoutDirectionSelect,
-    handleRefineLayout,
-    setSelectedDirection,
-  } = useLayoutPipeline({
-    onLayoutGenerated: (html, strategy, fixRounds, review) => {
-      setLayoutHtml(html);
-      setLayoutStrategy(strategy);
-      showToast(
-        `排版已生成${review?.passed === false ? '，请检查效果' : ''}${fixRounds > 0 ? `（修改 ${fixRounds} 轮）` : ''}`,
-        review?.passed === false ? 'warning' : 'success'
-      );
-    },
-    onError: (message) => showToast(message, 'error'),
-  });
   const [sessions, setSessions] = useState<Array<{ id: string; title: string; updatedAt: number }>>([]);
   const [session, setSession] = useState<string>(`generator_${Date.now()}`);
   const editorialState = useEditorialSession(session);
@@ -155,16 +80,17 @@ export default function Generator() {
   const [showHistory, setShowHistory] = useState(false);
   const sessionRef = useRef(session);
   sessionRef.current = session;
+  const refreshAuditRecords = async (id = sessionRef.current) => {
+    const all = await getAllAuditRecords();
+    if (id === sessionRef.current) setAuditRecords(all.filter(record => record.sessionId === id));
+  };
+  useEffect(() => { setAuditRecords([]); void refreshAuditRecords(session).catch(console.error); }, [session]);
+  useEffect(() => {
+    if (auditOnlyLaunch) setChatMessages([{ role: 'assistant', content: '请粘贴稿件。确认后将只审核、不改动原文。', timestamp: new Date() }]);
+  }, [auditOnlyLaunch]);
   const chatScrollRef = useRef<HTMLDivElement>(null);
   const chatMessagesRef = useRef(chatMessages);
   chatMessagesRef.current = chatMessages;
-  const autoLayoutRef = useRef(false);
-  // Hold latest styleSpec/selectedDirection in refs so the feedback guard
-  // never fails due to stale React state (e.g. after session load or reset).
-  const styleSpecRef = useRef(styleSpec);
-  styleSpecRef.current = styleSpec;
-  const selectedDirectionRef = useRef(selectedDirection);
-  selectedDirectionRef.current = selectedDirection;
 
   // 加载模板、范文风格分析和历史会话
   useEffect(() => {
@@ -185,9 +111,8 @@ export default function Generator() {
         if (t.length > 0) {
           setSelectedId(t[0].id);
         }
-        if (allSessions.length) await loadSessionOnMount.current?.(allSessions[0].id);
+        if (allSessions.length && !auditOnlyLaunch) await loadSessionOnMount.current?.(allSessions[0].id);
 
-        if (!isWebApp) await analyzeArticleStyles();
       } catch (err) {
         console.error('[Generator] Failed to initialize:', err);
       }
@@ -203,34 +128,24 @@ export default function Generator() {
     }
   }, [chatMessages, loading]);
 
-  // Auto-select first layout direction after article-generated layout analysis
-  useEffect(() => {
-    if (autoLayoutRef.current && layoutDirections.length > 0 && !selectedDirection && generatedText) {
-      autoLayoutRef.current = false;
-      handleLayoutDirectionSelect(layoutDirections[0], generatedText);
-    }
-  }, [layoutDirections, selectedDirection, generatedText, handleLayoutDirectionSelect]);
-
   const agentView=editorialSession ? editorialPreviewFields(editorialSession) : undefined;
   const snapshot = useMemo<GeneratorSessionState>(() => {
     const agentView=editorialSession ? editorialPreviewFields(editorialSession) : undefined;
     return ({
     messages: chatMessages.map((message) => ({ ...message, timestamp: message.timestamp.toISOString() })),
-    chatInput, generatedText:agentView?.contentText ?? generatedText, generatedHtml:agentView?.contentHtml ?? generatedHtml, generatedTitle:agentView?.title ?? generatedTitle, layoutHtml:agentView?.contentHtml ?? layoutHtml,
-    layoutStrategyJson: layoutStrategy ? JSON.stringify(layoutStrategy) : '',
-    styleSpecJson: styleSpec ? JSON.stringify(styleSpec) : '',
-    selectedDirectionJson: selectedDirection ? JSON.stringify(selectedDirection) : '',
+    chatInput, generatedText:agentView?.contentText ?? generatedText, generatedHtml:agentView?.contentHtml ?? generatedHtml, generatedTitle:agentView?.title ?? generatedTitle, layoutHtml:agentView?.contentHtml ?? generatedHtml,
+    layoutStrategyJson: '', styleSpecJson: '', selectedDirectionJson: '',
     selectedTemplateId: selectedId,
-    editorial, editorialSession, creationMode,
-  }); }, [chatMessages, chatInput, generatedText, generatedHtml, generatedTitle, layoutHtml, layoutStrategy, styleSpec, selectedDirection, selectedId, editorial, editorialSession, creationMode]);
+    editorial, editorialSession,
+  }); }, [chatMessages, chatInput, generatedText, generatedHtml, generatedTitle, selectedId, editorial, editorialSession]);
 
   const flushSave = async () => {
     if (snapshot.messages.length || snapshot.generatedText || snapshot.editorialSession) await persistenceRef.current!.save(snapshot);
   };
 
   const stopAllTasks = () => {
-    cancelChatRun(); cancelArticlePipeline(); cancelLayoutPipeline();
-    setLoading(false); setEditorialProgress(''); setLayoutFeedbackState('idle');
+    cancelChatRun();
+    setLoading(false); setEditorialProgress('');
   };
 
   const handleNewSession = async () => {
@@ -250,12 +165,9 @@ export default function Generator() {
       setGeneratedHtml('');
       setGeneratedTitle('');
       setEditorial(undefined);
+      setAuditOnlyMode(auditOnlyLaunch);
+      setAuditRecords([]);
       editorialState.restore(undefined);
-      setLayoutHtml('');
-      setLayoutStrategy(null);
-      reset();
-      setLayoutFeedbackState('idle');
-      cancelArticlePipeline();
       setShowHistory(false);
     } catch { showToast('会话未保存，本地候选仍保留；请处理版本冲突或重试。','error'); } finally {
       sessionChanging.current = false;
@@ -286,26 +198,8 @@ export default function Generator() {
         setGeneratedHtml(loaded.state.generatedHtml);
         setGeneratedTitle(loaded.state.generatedTitle);
         setEditorial(loaded.state.editorial);
+        setAuditOnlyMode(auditOnlyLaunch || loaded.state.editorialSession?.mode === 'audit_only');
         editorialState.restore(loaded.state.editorialSession);
-        setCreationMode(loaded.state.creationMode ?? 'agent');
-        setLayoutHtml(loaded.state.layoutHtml);
-        if (loaded.state.layoutStrategyJson) {
-          try {
-            setLayoutStrategy(JSON.parse(loaded.state.layoutStrategyJson));
-          } catch {
-            setLayoutStrategy(null);
-          }
-        } else {
-          setLayoutStrategy(null);
-        }
-        reset();
-        cancelArticlePipeline();
-        if (loaded.state.styleSpecJson) {
-          try { setStyleSpec(JSON.parse(loaded.state.styleSpecJson)); } catch { /* keep null */ }
-        }
-        if (loaded.state.selectedDirectionJson) {
-          try { setSelectedDirection(JSON.parse(loaded.state.selectedDirectionJson)); } catch { /* keep null */ }
-        }
       }
       setShowHistory(false);
     } catch { showToast('会话未保存，本地候选仍保留；请处理版本冲突或重试。','error'); } finally {
@@ -333,29 +227,33 @@ export default function Generator() {
 
   const selectedTemplate = templates.find((t) => t.id === selectedId);
 
-  // Split AI response: non-article content (questions, confirmations) separated from article content (# headings)
-  const splitAiResponse = (reply: string): string[] => {
-    const headingIdx = reply.search(/\n\n(?=# )/);
-    if (headingIdx === -1) return [reply];
-    const nonArticle = reply.substring(0, headingIdx).trim();
-    const article = reply.substring(headingIdx + 2).trim();
-    if (!nonArticle || !article) return [reply];
-    return [nonArticle, article];
+  const continueWriting = () => {
+    const current = editorialState.getCurrent();
+    if (current) {
+      const next = structuredClone(current);
+      delete next.mode;
+      next.phase = 'writing';
+      next.revision++;
+      delete next.review;
+      delete next.layout;
+      delete next.gate;
+      editorialState.restore(next);
+    }
+    setAuditOnlyMode(false);
   };
 
   /** Shared result mapping for chat sends and retries: no evidence or user bubble is added here. */
   const applyEditorialResult = (result: EditorialOutcome, baseMessages: ChatMessage[]) => {
     setQuestionNotice(result.type === 'question' ? result.notice ?? '' : '');
     if (result.type === 'draft') {
-      setLayoutStrategy(null); reset();
       setEditorial({ status: 'pending', notes: [], sources: [] });
     }
-    const content = result.type === 'question' ? formatQuestionBubble(result.question) : editorialStopExplanation(result.session);
+    const content = result.type === 'question' ? formatQuestionBubble(result.question) : result.session.mode === 'audit_only' && result.type === 'draft' ? '审核完成，原文未修改。请查看审核报告。' : editorialStopExplanation(result.session);
     setChatMessages([...baseMessages, { role: 'assistant', content, timestamp: new Date() }]);
   };
 
   const handleChatSend = async (overrideText?: unknown) => {
-    if (sessionChanging.current || confirmationInFlight.current || loading || articlePipelineLoading || layoutStage === 'generating' || specLoading) return;
+    if (sessionChanging.current || confirmationInFlight.current || loading) return;
     const questionPayload = overrideText && typeof overrideText === 'object' && 'batchId' in overrideText ? overrideText as { batchId: string; slots: { gapId: string; optionId?: string; value?: string; choice?: AnswerChoice }[]; text: string; bubbleText?: string } : undefined;
     const rawText = (questionPayload?.text ?? (typeof overrideText === 'string' ? overrideText : chatInput)).trim() || lastUserInputRef.current;
     if (!rawText) return;
@@ -365,85 +263,31 @@ export default function Generator() {
       lastUserInputRef.current = text;
       setChatError(null);
 
-      // Intercept layout feedback messages (before template check)
-      if (layoutFeedbackState === 'awaitingFeedback') {
-        const newUserMessage: ChatMessage = { role: 'user', content: text, timestamp: new Date() };
-        setChatMessages((prev) => [...prev, newUserMessage]);
-        setChatInput('');
+      if (!selectedTemplate) return;
 
-        if (text.trim() === '全都不满意') {
-          setLayoutFeedbackState('awaitingDirection');
-          const directionMsg: ChatMessage = {
-            role: 'assistant',
-            content: '想要什么感觉？比如更活泼、更正式、更简约……请描述一下你期望的风格方向。',
-            timestamp: new Date(),
-          };
-          setChatMessages((prev) => [...prev, directionMsg]);
-          return;
-        }
-
+      let auditOnly = auditOnlyMode || editorialSession?.mode === 'audit_only';
+      if (auditOnly && /退出纯审核|继续写作|请(?:帮我)?改写|直接改写|重写|修改成/.test(text) && !/不要改写|别改写/.test(text)) {
+        continueWriting();
+        auditOnly = false;
+      }
+      if (!auditOnly && !questionPayload) {
         setLoading(true);
         try {
-          const intent = await classifyFeedbackIntent(text, chatRun.signal);
+          const detected = await classifyAuditOnlyIntent(text, chatRun.signal);
           if (!chatRun.isCurrent()) return;
-          if (intent === 'redo') {
-            setLayoutFeedbackState('awaitingDirection');
-            const directionMsg: ChatMessage = {
-              role: 'assistant',
-              content: '想要什么感觉？比如更活泼、更正式、更简约……请描述一下你期望的风格方向。',
-              timestamp: new Date(),
-            };
-            setChatMessages((prev) => [...prev, directionMsg]);
-          } else {
-            if (!layoutHtml) {
-              showToast('请先生成排版后再修改', 'warning');
-              setLayoutFeedbackState('idle');
-              setLoading(false);
-              return;
-            }
-            if (!styleSpecRef.current || !selectedDirectionRef.current) {
-              showToast('请先点击「智能排版」生成排版后再修改', 'warning');
-              setLayoutFeedbackState('idle');
-              setLoading(false);
-              return;
-            }
-            setLayoutFeedbackState('processing');
-            const updated = await handleRefineLayout(layoutHtml, text, styleSpecRef.current, selectedDirectionRef.current);
-            if (!chatRun.isCurrent()) return;
-            if (!updated) { setLayoutFeedbackState('awaitingFeedback'); return; }
-            setLayoutFeedbackState('idle');
-            const doneMsg: ChatMessage = {
-              role: 'assistant',
-              content: '已根据你的反馈调整排版，请在右侧预览查看。',
-              timestamp: new Date(),
-            };
-            setChatMessages((prev) => [...prev, doneMsg]);
+          if (detected && window.confirm('识别为纯审核。确认只审核、不改动原文吗？')) {
+            auditOnly = true;
+            setAuditOnlyMode(true);
           }
-        } catch (err) {
-        if (!chatRun.isCurrent() || isAbortError(err)) return;
-          showToast('处理反馈失败：' + String(err), 'error');
-          setLayoutFeedbackState('idle');
+        } catch (error) {
+          if (isAbortError(error)) throw error;
+          showToast('无法确认审核意图，请明确说明“只审核、不改动原文”后重试。', 'error');
+          return;
         } finally {
           if (chatRun.isCurrent()) setLoading(false);
         }
-        return;
       }
-
-      if (layoutFeedbackState === 'awaitingDirection') {
-        const newUserMessage: ChatMessage = { role: 'user', content: text, timestamp: new Date() };
-        setChatMessages((prev) => [...prev, newUserMessage]);
-        setChatInput('');
-
-        setLoading(true);
-        await handleFullRedoDirection(text, chatRun.signal);
-        if (!chatRun.isCurrent()) return;
-        setLoading(false);
-        return;
-      }
-
-      if (!selectedTemplate) return;
-
-      void track('content_submitted', { flow: 'write', inputType: 'text', inputHash: contentHash(text), charCount: text.length, sessionId: session }).catch(console.error);
+      void track('content_submitted', { flow: auditOnly ? 'audit' : 'write', inputType: 'text', inputHash: contentHash(text), charCount: text.length, sessionId: session }).catch(console.error);
       const latestMessage = chatMessages[chatMessages.length - 1];
       const retrying = !chatInput.trim() && latestMessage?.role === 'user' && latestMessage.content === text;
       const newUserMessage: ChatMessage = { role: 'user', content: questionPayload?.bubbleText?.trim() || text, timestamp: new Date() };
@@ -452,11 +296,12 @@ export default function Generator() {
       setChatInput('');
       setLoading(true);
 
-      if (creationMode === 'agent') {
+      {
         try {
           const messageId = 'message-' + (retrying ? latestMessage.timestamp : newUserMessage.timestamp).getTime() + '-' + newMessages.length;
           editorialState.appendMessage(text, messageId, questionPayload ? { replyToBatchId: questionPayload.batchId, slots: questionPayload.slots } : undefined);
           const owner = editorialState.begin();
+          if (auditOnly && owner.session.mode !== 'audit_only') prepareAuditOnlySession(owner.session, text);
           const targetSession = sessionRef.current,writer=persistenceRef.current!;
           const isCurrent = () => chatRun.isCurrent() && owner.isCurrent() && persistenceRef.current===writer && !writer.hasConflict() && sessionRef.current === targetSession;
           const result = await runEditorialAgent({
@@ -465,6 +310,7 @@ export default function Generator() {
             signal: chatRun.signal, isCurrent,
             onCheckpoint: next => { if (isCurrent()) owner.checkpoint(next); },
             onStep: label => { if (isCurrent()) setEditorialProgress(label); },
+            onToolResult: result => { if (result.tool === 'audit') void refreshAuditRecords().catch(console.error); },
           });
           if (!isCurrent()) return;
           owner.checkpoint(result.session);
@@ -478,47 +324,6 @@ export default function Generator() {
         return;
       }
 
-      try {
-        const result = await gatherRequirements(newMessages, chatRun.signal);
-
-        if (!chatRun.isCurrent()) return;
-        if (result.type === 'ready') {
-          if (articleStage) {
-            showToast('已有文章生成任务进行中，请先取消当前任务', 'warning');
-            return;
-          }
-
-          const transitionMsg: ChatMessage = {
-            role: 'assistant',
-            content: result.content,
-            timestamp: new Date(),
-          };
-          const messagesWithTransition = [...newMessages, transitionMsg];
-          setChatMessages(messagesWithTransition);
-
-          const pipelineHistory = messagesWithTransition
-            .map((m) => `${m.role === 'user' ? '用户' : 'AI'}：${m.content}`)
-            .join('\n');
-          await launchArticlePipeline(result.collectedInfo?.materials || text, pipelineHistory);
-          return;
-        }
-
-        // Question — display in chat
-        const parts = splitAiResponse(result.content);
-        const assistantMessages: ChatMessage[] = parts.map((content, i) => ({
-          role: 'assistant',
-          content,
-          timestamp: new Date(Date.now() + i),
-        }));
-        setChatMessages([...newMessages, ...assistantMessages]);
-      } catch (err) {
-        if (!chatRun.isCurrent() || isAbortError(err)) return;
-        const errorMsg = String(err);
-        showToast(errorMsg, 'error');
-        setChatError(errorMsg);
-      } finally {
-        if (chatRun.isCurrent()) setLoading(false);
-      }
     } finally {
       if (chatRun.isCurrent()) { setLoading(false); chatRun.finish(); }
     }
@@ -526,7 +331,7 @@ export default function Generator() {
 
   /** Retry from persisted session state. Never reuses the chat path or adds evidence/user bubbles. */
   const handleRetryRun = async () => {
-    if (sessionChanging.current || confirmationInFlight.current || loading || articlePipelineLoading || layoutStage === 'generating' || specLoading) return;
+    if (sessionChanging.current || confirmationInFlight.current || loading) return;
     const current = editorialState.getCurrent();
     if (!current || !selectedTemplate || persistenceConflict || current.phase === 'confirmed') return;
     const chatRun = beginChatRun();
@@ -566,12 +371,6 @@ export default function Generator() {
       const title = titleMatch ? titleMatch[1].trim() : (generatedTitle || selectedTemplate.name);
       setGeneratedTitle(title);
       setGeneratedHtml(buildHtmlArticle(title, paragraphs, getDefaultTheme()));
-      // Reset layout pipeline state when new article content is generated, so the
-      // preview panel shows the latest article instead of stale layout artifacts.
-      setLayoutStrategy(null);
-      setLayoutHtml('');
-      reset();
-      setLayoutFeedbackState('idle');
     } catch (err) {
       showToast(String(err), 'error');
     }
@@ -610,137 +409,6 @@ export default function Generator() {
     setMounted(true);
   }, []);
 
-  // PreviewPanel callbacks
-  const handlePreviewArticleDirectionSelect = (direction: WritingDirection) => {
-    const history = chatMessages
-      .map((m) => `${m.role === 'user' ? '用户' : 'AI'}：${m.content}`)
-      .join('\n');
-    handleArticleDirectionSelect(direction, history);
-  };
-
-  const handlePreviewArticleAdjustStyle = () => {
-    const adjustMsg: ChatMessage = {
-      role: 'assistant',
-      content: '请描述您对风格模板的调整要求（如语气、篇幅、结构等），我会重新分析并更新风格规格。',
-      timestamp: new Date(),
-    };
-    setChatMessages((prev) => [...prev, adjustMsg]);
-  };
-
-  const handleArticleSpecConfirm = () => {
-    setArticleStage('directionSelect');
-  };
-
-  const handleArticleBackToStyle = () => {
-    setArticleStage('styleConfirm');
-  };
-
-  const handlePreviewLayoutAnalyze = async () => {
-    await handleLayoutAnalyze(generatedText);
-  };
-
-  const handlePreviewLayoutDirectionSelect = (direction: LayoutDirection) => {
-    handleLayoutDirectionSelect(direction, generatedText);
-  };
-
-  const handleRequestRefine = () => {
-    setLayoutFeedbackState('awaitingFeedback');
-    const refineMsg: ChatMessage = {
-      role: 'assistant',
-      content: '请说说不满意的地方，我会针对性修改。\n__LAYOUT_TAGS__:颜色,间距,结构,装饰,字体,全都不满意',
-      timestamp: new Date(),
-    };
-    setChatMessages((prev) => [...prev, refineMsg]);
-  };
-
-  const handleLayoutTagAction = (tag: string) => {
-    if (tag === '全都不满意') {
-      setLayoutFeedbackState('awaitingDirection');
-      const directionMsg: ChatMessage = {
-        role: 'assistant',
-        content: '想要什么感觉？比如更活泼、更正式、更简约……请描述一下你期望的风格方向。',
-        timestamp: new Date(),
-      };
-      setChatMessages((prev) => [...prev, directionMsg]);
-    }
-  };
-
-  const handleFullRedoDirection = async (directionDesc: string, signal?: AbortSignal) => {
-    const spec = styleSpecRef.current;
-    if (!spec) return;
-    setLayoutFeedbackState('processing');
-
-    try {
-      const { callAI } = await import('@/lib/ai');
-
-      const directionPrompt = `基于以下风格规格和用户描述，生成一个新排版方向。输出纯 JSON：
-
-{
-  "id": "d-refine",
-  "name": "方向名称",
-  "description": "简短描述",
-  "features": ["特征1", "特征2"],
-  "whyFit": "为什么适合",
-  "philosophy": "设计哲学"
-}
-
-风格规格：
-- 文章类型：${spec.articleType}
-- 情感基调：${spec.emotionTone}
-- 主色：${spec.primaryColor}
-- 辅色：${spec.secondaryColor}
-- 装饰密度：${spec.density}
-- 关键词：${spec.keywords.join('、')}
-
-用户描述：${directionDesc}`;
-
-      const response = await callAI({
-        messages: [
-          { role: 'system', content: '你是排版方向设计师。根据用户描述生成一个新的排版方向。只输出 JSON，不要其他。' },
-          { role: 'user', content: directionPrompt },
-        ],
-        temperature: 0.5,
-        purpose: 'general',
-        signal,
-      });
-
-      throwIfAborted(signal);
-      const newDirection = parseLayoutDirection(parseJsonObject(response.content));
-
-      const result = await runLayoutAgent(generatedText, spec, newDirection, { skipAnalyze: true, signal });
-
-      throwIfAborted(signal);
-      const strategy: LayoutStrategy = {
-        articleType: spec.articleType as LayoutStrategy['articleType'],
-        style: newDirection.name,
-        density: spec.density,
-        colorScheme: {
-          primary: spec.primaryColor,
-          secondary: spec.secondaryColor,
-          ...(spec.accentColor ? { accent: spec.accentColor } : {}),
-        },
-        layoutPattern: 'default',
-        decorations: [],
-      };
-
-      setLayoutHtml(result.html);
-      setLayoutStrategy(strategy);
-      setSelectedDirection(newDirection);
-      setLayoutFeedbackState('idle');
-      const doneMsg: ChatMessage = {
-        role: 'assistant',
-        content: `已按「${newDirection.name}」方向重新生成排版，请在右侧预览查看。`,
-        timestamp: new Date(),
-      };
-      setChatMessages((prev) => [...prev, doneMsg]);
-      showToast(result.review.passed ? '排版已重新生成' : '排版已生成，请检查效果', result.review.passed ? 'success' : 'warning');
-    } catch (err) {
-      if (signal?.aborted || isAbortError(err)) return;
-      showToast('重新排版失败：' + String(err), 'error');
-      setLayoutFeedbackState('idle');
-    }
-  };
-
   const confirmFinal = async () => {
     if (persistenceConflict || !editorialSession || editorialSession.phase !== 'pending_confirmation' || loading || sessionChanging.current || confirmationInFlight.current) return;
     confirmationInFlight.current = true; setConfirming(true);
@@ -758,10 +426,10 @@ export default function Generator() {
     } catch { showToast('成稿确认未保存或版本已变化，请重试。','error'); }
     finally { confirmationInFlight.current=false; setConfirming(false); }
   };
-  let outputLocked=creationMode==='agent' || !!editorial || !!editorialSession;
+  let outputLocked=!generatedHtml || !!editorial || !!editorialSession;
   if (editorialSession) { try { requireConfirmedOutput(editorialSession); outputLocked=false; } catch { /* locked */ } }
   outputLocked=outputLocked || loading || confirming || persistenceConflict;
-  const retryBlockedReason = loading || confirming || articlePipelineLoading || specLoading || layoutStage === 'generating'
+  const retryBlockedReason = loading || confirming
     ? '正在处理本轮任务，完成后可操作。'
     : persistenceConflict ? '保存版本冲突尚未解决，暂不能重试。'
       : editorialSession?.phase === 'confirmed' ? '成稿已确认；如需修改，请直接说明新的修改要求。'
@@ -769,7 +437,7 @@ export default function Generator() {
   let canConfirm=false;
   if (editorialSession?.phase==='pending_confirmation' && !loading && !confirming && !persistenceConflict) { try { assertConfirmable(editorialSession); canConfirm=true; } catch { /* specific blockers in sidebar */ } }
   // Legacy fields are only a read-only view of the chosen public version for agent sessions.
-  const previewHtml=agentView?.contentHtml ?? generatedHtml, previewLayout=agentView?.contentHtml ?? layoutHtml, previewText=agentView?.contentText ?? generatedText, previewTitle=agentView?.title ?? generatedTitle;
+  const previewHtml=agentView?.contentHtml ?? generatedHtml;
 
   const editorChange = (change:(s:EditorialSession)=>EditorialSession) => {
     const current=editorialState.getCurrent(); if (!current || loading || confirming) return;
@@ -833,7 +501,7 @@ export default function Generator() {
 
   const handleCopyHtml = () => {
     if (outputLocked) return;
-    const html=editorialState.getCurrent() ? requireConfirmedOutput(editorialState.getCurrent()!).layout.html : safeArticleHtml(layoutHtml || generatedHtml);
+    const html=editorialState.getCurrent() ? requireConfirmedOutput(editorialState.getCurrent()!).layout.html : safeArticleHtml(generatedHtml);
     navigator.clipboard
       .writeText(html)
       .then(() => {
@@ -855,11 +523,11 @@ export default function Generator() {
           templateId: selectedTemplate?.id || '',
           mode: 'generator-draft',
           paramsJson: { title },
-          contentHtml: safeArticleHtml(layoutHtml || generatedHtml),
+          contentHtml: safeArticleHtml(generatedHtml),
           contentText: generatedText,
           createdAt: Date.now(),
         }).then(() => draftId);
-      void track('draft_saved', { mode: 'generator-draft', contentHash: contentHash(safeArticleHtml(layoutHtml || generatedHtml)), sessionId: editorialState.getCurrent()?.sessionId ?? session, draftId: savedId }).catch(console.error);
+      void track('draft_saved', { mode: 'generator-draft', contentHash: contentHash(safeArticleHtml(generatedHtml)), sessionId: editorialState.getCurrent()?.sessionId ?? session, draftId: savedId }).catch(console.error);
       showToast('草稿已保存到工作台', 'success');
     } catch (err) {
       showToast('保存失败：' + String(err), 'error');
@@ -877,27 +545,24 @@ export default function Generator() {
     void track('word_exported', { contentHash: contentHash(bundle ? bundle.document.bodyMarkdown : generatedText), sessionId: current?.sessionId ?? session }).catch(console.error);
   };
 
+  const handleAuditFeedback = async (recordId: string, feedback: AuditRecord['feedback']) => {
+    setAuditRecords(current => current.map(record => record.id === recordId ? { ...record, feedback } : record));
+    try { await updateAuditFeedback(recordId, feedback); }
+    catch (error) { showToast('反馈保存失败，请重试', 'error'); throw error; }
+  };
+
   return (
     <div className={`${isWebApp ? 'min-h-full lg:h-full lg:flex lg:flex-col' : 'flex h-screen flex-col overflow-hidden'} bg-gradient-to-b from-stone-50 to-white transition-opacity duration-500 ${mounted ? 'opacity-100' : 'opacity-0'}`}>
       {/* 页面标题区域 */}
       <div className={`max-w-5xl w-full mx-auto shrink-0 px-5 sm:px-8 pt-8 sm:pt-12 pb-6 sm:pb-8 transition-all duration-500 ease-out ${mounted ? 'translate-y-0 opacity-100' : 'translate-y-4 opacity-0'}`}>
         <div className="flex items-start justify-between">
           <div>
-            <h1 className="text-3xl font-bold text-stone-900 tracking-tight mb-2">文章生成器</h1>
-            <div role="group" aria-label="创作模式" className="mt-3 flex flex-wrap gap-2">
-              <Button variant={creationMode === 'agent' ? 'secondary' : 'ghost'} aria-pressed={creationMode === 'agent'}
-                disabled={loading || articleStage !== null || specLoading || layoutStage === 'generating' || confirming}
-                onClick={() => setCreationMode('agent')}>Agent 创作</Button>
-              <Button variant={creationMode === 'manual' ? 'secondary' : 'ghost'} aria-pressed={creationMode === 'manual'}
-                disabled={loading || specLoading || layoutStage === 'generating' || confirming}
-                onClick={async () => { if (editorialSession) await handleNewSession(); setCreationMode('manual'); }}>手动共创</Button>
-            </div>
-            <p className="mt-2 text-sm text-stone-600">{creationMode === 'agent'
-              ? '按需查工作台素材，写作、审稿和排版后由你确认。检索到的相关片段会发给当前模型。'
-              : '分步选择写作方向和排版，或直接排版现有稿件。'}</p>
-            {(loading || articlePipelineLoading || specLoading || layoutStage === 'generating') && (
+            <h1 className="text-3xl font-bold text-stone-900 tracking-tight mb-2">创作 Agent</h1>
+            {auditOnlyMode && <Button className="mt-3" variant="outline" disabled={loading} onClick={continueWriting}>继续写作</Button>}
+            <p className="mt-2 text-sm text-stone-600">按需查工作台素材，写作、审稿和排版后由你确认。检索到的相关片段会发给当前模型。</p>
+            {loading && (
               <div className="mt-3 flex items-center gap-3 text-sm" role="status">
-                <span className="text-stone-500">{editorialProgress || articleProgress || layoutProgress || '正在整理需求'}</span>
+                <span className="text-stone-500">{editorialProgress || '正在整理需求'}</span>
                 <button type="button" onClick={stopAllTasks} className="text-red-600 hover:underline">停止生成</button>
               </div>
             )}
@@ -915,7 +580,7 @@ export default function Generator() {
                 messages={chatMessages}
                 inputValue={chatInput}
                 loading={loading}
-                pipelineLoading={confirming || articlePipelineLoading || specLoading || layoutStage === 'generating'}
+                pipelineLoading={confirming}
                 showHistory={showHistory}
                 sessions={sessions}
                 currentSessionId={session}
@@ -927,8 +592,6 @@ export default function Generator() {
                 onLoadSession={handleLoadSession}
                 onDeleteSession={handleDeleteSession}
                 onToggleHistory={() => setShowHistory((v) => !v)}
-                onGeneratePreview={generateResultFromText}
-                allowMessagePreview={creationMode === 'manual' && !outputLocked}
                 onRetry={handleChatSend}
                 onPreviewInput={isWebApp ? () => {
                   const text = chatInput.trim();
@@ -936,7 +599,6 @@ export default function Generator() {
                   const draft = text.startsWith('# ') ? text : text.includes('\n') ? '# ' + text : '# 未命名稿件\n' + text;
                   void generateResultFromText(draft);
                 } : undefined}
-                onLayoutTagClick={handleLayoutTagAction}
                 activeBatch={activeQuestionBatch}
                 notice={questionNotice}
                 onQuestionSubmit={payload => { void handleChatSend(payload); }}
@@ -955,36 +617,9 @@ export default function Generator() {
               onConfirmFinal={confirmFinal}
               onStopAction={handleStopAction}
               retryBlockedReason={retryBlockedReason}
-              articleStage={articleStage}
-              articleSpec={articleSpec}
-              articleDirections={articleDirections}
-              articleReview={articleReview}
-              articleFixRounds={articleFixRounds}
-              onArticleSpecConfirm={handleArticleSpecConfirm}
-              onArticleDirectionSelect={handlePreviewArticleDirectionSelect}
-              onArticleCancel={stopAllTasks}
-              onArticleAdjustStyle={handlePreviewArticleAdjustStyle}
-              onArticleBackToStyle={handleArticleBackToStyle}
-              layoutStage={layoutStage}
-              styleSpec={styleSpec}
-              layoutDirections={layoutDirections}
-              selectedDirection={selectedDirection}
-              specLoading={specLoading}
-              layoutError={layoutError}
-              layoutStrategy={layoutStrategy}
-              pipelineSnapshot={pipelineSnapshot}
-              layoutHtml={previewLayout}
-              onLayoutAnalyze={handlePreviewLayoutAnalyze}
-              onLayoutDirectionSelect={handlePreviewLayoutDirectionSelect}
-              onStyleSpecChange={setStyleSpec}
+              auditRecords={auditRecords}
+              onAuditFeedback={handleAuditFeedback}
               generatedHtml={previewHtml}
-              generatedText={previewText}
-              generatedTitle={previewTitle}
-              selectedTemplateName={selectedTemplate.name}
-              selectedTemplateId={selectedTemplate.id}
-              layoutFeedbackState={layoutFeedbackState}
-              onLayoutRefineRequest={handleRequestRefine}
-              onLayoutTagAction={handleLayoutTagAction}
               onCopyHtml={handleCopyHtml}
               onSaveDraft={handleSaveDraft}
               onExportWord={handleExportWord}

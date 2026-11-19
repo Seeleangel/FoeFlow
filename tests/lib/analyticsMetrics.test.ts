@@ -67,4 +67,14 @@ describe('analytics metric definitions', () => {
       { deviceId: 'device-a', lastActiveAt: now - 15, runs: 3, successes: 1, failures: 2, rowCount: 10, conflictCount: 1 },
     ]);
   });
+
+  it('should count only audit-only sessions in the audit funnel', () => {
+    const events = [
+      event('content_submitted', 'write-session', now - 90, { flow: 'write' }),
+      event('content_submitted', 'audit-session', now - 80, { flow: 'audit' }),
+    ];
+    const audits = [audit('write-session', {}), audit('audit-session', { 'issue-1': { status: 'accepted' } })];
+    const metrics = computeAnalyticsMetrics(events, [], audits, now);
+    expect(metrics.auditFunnel).toEqual({ submitted: 1, completed: 1, feedback: 1 });
+  });
 });

@@ -18,7 +18,7 @@ function queue(session: EditorialSession, decisions: object[], writes: string[],
 describe('bounded runtime controller', () => {
   it('wraps a grounded plan, reviews/layouts the same version and never confirms automatically', async () => {
     const s = input(), { model, calls } = queue(s, [{ tool: 'write', instructions: 'Write' }, { tool: 'review' }], ['# Title\nBody']);
-    const outcome = await runEditorialController({ session: s, signal: new AbortController().signal, model, sources: noSources });
+    const outcome = await runEditorialController({ session: s, signal: new AbortController().signal, model, sources: noSources, layoutMode: 'template' });
     expect(outcome.type).toBe('draft'); expect(canHandoff(outcome.session).blockers).toEqual([]); expect(outcome.session.phase).toBe('pending_confirmation'); expect(() => requireConfirmedOutput(outcome.session)).toThrow(); expect(calls).toEqual(['preflight','decide','write','decide','review']);
   });
   it('deduplicates repeated/paraphrased writes, advances to legal review and counts every model call', async () => {

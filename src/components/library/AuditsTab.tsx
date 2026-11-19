@@ -72,7 +72,7 @@ export default function AuditsTab({
             <History className="w-8 h-8 text-stone-400" />
           </div>
           <p className="text-stone-600 font-medium">暂无审核记录</p>
-          <p className="text-sm text-stone-400 mt-1">在智能审核台完成的审核会显示在这里</p>
+          <p className="text-sm text-stone-400 mt-1">创作 Agent 完成的审核会显示在这里</p>
         </div>
       ) : (
         <div className="space-y-2">

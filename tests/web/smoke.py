@@ -90,13 +90,13 @@ with sync_playwright() as playwright:
     page.wait_for_load_state("networkidle")
     authenticate(page, signup=True)
     nav = page.get_by_role("navigation", name="工作区导航")
-    expect(nav.get_by_role("button", name="审核台", exact=True)).to_be_visible(timeout=15000)
+    expect(nav.get_by_role("button", name="创作 Agent", exact=True)).to_be_visible(timeout=15000)
     expect(nav.get_by_role("button", name="邮件箱", exact=True)).to_be_visible()
 
     def go(name):
         nav.get_by_role("button", name=name, exact=True).click()
 
-    go("生成器")
+    go("创作 Agent")
     composer = page.get_by_role("textbox", name="写作需求或现有稿件")
     composer.fill("# 校园分享活动\n## 活动安排\n欢迎同学参加本周的阅读分享。")
     page.get_by_role("button", name="排版现有稿件").click()
@@ -132,19 +132,21 @@ with sync_playwright() as playwright:
     page.get_by_role("button", name="保存设置", exact=True).click()
     expect(page.get_by_role("button", name="已保存", exact=True)).to_be_visible()
 
-    go("审核台")
-    page.get_by_placeholder("请粘贴推文文字内容...").fill("校园活动将在周五举行。")
-    page.get_by_role("button", name="开始审核", exact=True).click()
+    go("仪表盘")
+    page.get_by_role("button", name="审核", exact=True).click()
+    composer.fill("只审核，不改动原文\n校园活动将在周五举行。")
+    page.once("dialog", lambda dialog: dialog.accept())
+    page.get_by_role("button", name="发送给 AI", exact=True).click()
     expect(page.get_by_text("报名方式缺失", exact=True)).to_be_visible()
     go("工作台")
     page.get_by_role("button", name="审核历史").click()
     expect(page.get_by_text("校园活动将在周五举行。", exact=False).first).to_be_visible()
 
-    go("生成器")
+    go("创作 Agent")
     composer.fill("请帮我准备一篇校园分享推文")
     page.get_by_role("button", name="发送给 AI").click()
     expect(page.get_by_text("请确认稿件需要的参与对象。", exact=True)).to_be_visible()
-    assert len(calls) == 3, calls
+    assert len(calls) == 4, calls
     composer.fill("面向同学，周五举办。参考工作台的校园分享活动。")
     page.get_by_role("button", name="发送给 AI").click()
     expect(page.get_by_role("heading", name="校园分享活动通知", exact=True)).to_be_visible(timeout=20000)
@@ -168,7 +170,7 @@ with sync_playwright() as playwright:
     assert event.value.suggested_filename == "校园分享活动通知.docx"
 
     page.reload()
-    go("生成器")
+    go("创作 Agent")
     page.get_by_role("button", name="历史", exact=True).click()
     page.get_by_text("校园分享活动通知", exact=True).click()
     expect(page.get_by_role("region", name="稿件确认").get_by_text("已确认成稿", exact=True)).to_be_visible()
@@ -183,7 +185,7 @@ with sync_playwright() as playwright:
     narrow.on("pageerror", lambda error: errors.append(str(error)))
     narrow.goto(URL)
     authenticate(narrow, signup=False)
-    narrow.get_by_role("navigation", name="工作区导航").get_by_role("button", name="生成器").click()
+    narrow.get_by_role("navigation", name="工作区导航").get_by_role("button", name="创作 Agent").click()
     expect(narrow.get_by_role("textbox", name="写作需求或现有稿件")).to_be_visible()
     assert narrow.locator("main").evaluate("(el) => el.scrollWidth <= el.clientWidth + 1")
     if PROOF:

@@ -30,13 +30,13 @@ export interface QuestionBatch { id: Id; gapIds: Id[]; remainingGapIds?: Id[]; i
 export interface EditorialNote { id: Id; kind: 'asset' | 'fact_check' | 'process' | 'advisory'; text: string; relatedIds: Id[] }
 export interface AssetUse { assetId: Id; slotId: Id; use: string; channel?: string; identity?: PermissionUse['identity']; publicCaption?: string; state: 'included' | 'placeholder' | 'omitted' }
 export interface ContentBlock { id: Id; kind: 'paragraph' | 'heading' | 'list' | 'quote' | 'asset_slot'; text: string }
-export interface DraftArtifact { schemaVersion: 2; id: Id; revision: number; title: string; bodyMarkdown: string; contentHash: Hash; blocks: ContentBlock[]; claimLinks: { blockId: Id; claimIds: Id[] }[]; editorialNotes: EditorialNote[]; assets: AssetUse[]; origin: 'model' | 'editor' | 'legacy'; originalMarkdown?: string }
+export interface DraftArtifact { schemaVersion: 2; id: Id; revision: number; title: string; bodyMarkdown: string; contentHash: Hash; blocks: ContentBlock[]; claimLinks: { blockId: Id; claimIds: Id[] }[]; editorialNotes: EditorialNote[]; assets: AssetUse[]; origin: 'model' | 'editor' | 'legacy' | 'user'; originalMarkdown?: string }
 export interface InputKey { contentHash: Hash; notesHash?: Hash; evidenceRevision: number; taskRevision: number; policyRevision: number }
 export interface GateCheck { criterionId: Id; status: 'pass' | 'fail' | 'unknown'; verifier: string; detail: string }
 export interface GateReport { inputKey: InputKey; checks: GateCheck[]; blockers: string[] }
 export interface ReviewIssue { id: Id; category: 'unsupported_claim' | 'scope' | 'privacy' | 'permission' | 'workflow_leak' | 'constraint' | 'style'; severity: 'blocking' | 'advisory'; relatedIds: Id[]; span?: { blockId: Id; start: number; end: number }; detail: string }
 export interface ReviewStamp { inputKey: InputKey; issues: ReviewIssue[]; blocking: string[]; notes: EditorialNote[]; criterionChecks?: GateCheck[] }
-export interface LayoutStamp { contentHash: Hash; themeId: string; themeVersion: string; html: string; htmlHash: Hash }
+export interface LayoutStamp { contentHash: Hash; themeId: string; themeVersion: string; html: string; htmlHash: Hash; repairCount?: number; fallbackReason?: 'layout_model_failed' | 'invalid_layout' }
 export interface Confirmation { inputKey: InputKey; htmlHash: Hash; actor: 'editor'; confirmedAt: string }
 export interface HumanVerification { criterionId: Id; inputKey: InputKey; status: 'pass' | 'fail'; actor: 'editor'; verifiedAt: string }
 export interface PublicDocument { title: string; bodyMarkdown: string; blocks: ContentBlock[]; assets: { assetId: Id; slotId: Id; publicCaption?: string }[]; contentHash: Hash }
@@ -60,6 +60,7 @@ export interface EditorialSession {
   turns?: EditorTurnV3[]; questionBatches?: QuestionBatchV3[]; activeBatchId?: Id; answers?: AnswerRecordV3[]; gapDecisions?: GapDecisionV3[]; agentDiagnostics?: Diagnostics[]; lastRun?: RunReportV3;
   editorialNotes?: EditorialNote[]; diagnostics: Diagnostics[]; humanVerifications: HumanVerification[]; legacy?: LegacySnapshot;
   selectedOutput?: 'candidate' | 'committed' | 'legacy';
+  mode?: 'audit_only';
 }
 export type EditorialOutcome =
   | { type: 'question'; session: EditorialSession; question: QuestionBatch; notice?: string }
@@ -69,7 +70,7 @@ export type ToolAction =
   | { tool: 'search'; query: string; forRequirementIds: Id[] }
   | { tool: 'read'; documentId: Id; sourceRequirementId: Id; range?: [number, number] }
   | { tool: 'write'; instructions: string; repairCriterionIds: Id[] }
-  | { tool: 'audit' } | { tool: 'review' } | { tool: 'layout'; themeId: string } | { tool: 'ask'; gapIds: Id[] } | { tool: 'submit' };
+  | { tool: 'audit' } | { tool: 'review' } | { tool: 'layout'; themeId?: string } | { tool: 'ask'; gapIds: Id[] } | { tool: 'submit' };
 export interface AuditToolIssue { ruleId: string | null; severity: 'high' | 'medium' | 'low' | 'pass'; excerpt: string; message: string; suggestion: string }
 export interface AuditToolResult { parseStatus: 'ok' | 'degraded' | 'failed'; issues: AuditToolIssue[]; filteredOutCount: number; usage: AuditUsage | null; latencyMs: number | null; modelName: string | null; responseModelName: string | null }
 export interface EventEnvelope { sessionId: Id; runId: Id; expectedRevision: number }
@@ -134,12 +135,12 @@ const question = obj({ id, gapIds: ids, remainingGapIds: opt(ids), items: arr(ob
 const note = obj({ id, kind: en('asset', 'fact_check', 'process', 'advisory'), text: str, relatedIds: ids });
 const asset = obj({ assetId: id, slotId: id, use: id, channel: opt(id), identity: opt(en('named', 'anonymous', 'not_applicable')), publicCaption: opt(str), state: en('included', 'placeholder', 'omitted') });
 const block = obj({ id, kind: en('paragraph', 'heading', 'list', 'quote', 'asset_slot'), text: str });
-const draft = obj({ schemaVersion: en(2), id, revision: num, title: id, bodyMarkdown: id, contentHash: id, blocks: arr(block), claimLinks: arr(obj({ blockId: id, claimIds: ids })), editorialNotes: arr(note), assets: arr(asset), origin: en('model', 'editor', 'legacy'), originalMarkdown: opt(str) });
+const draft = obj({ schemaVersion: en(2), id, revision: num, title: id, bodyMarkdown: id, contentHash: id, blocks: arr(block), claimLinks: arr(obj({ blockId: id, claimIds: ids })), editorialNotes: arr(note), assets: arr(asset), origin: en('model', 'editor', 'legacy', 'user'), originalMarkdown: opt(str) });
 const inputKey = obj({ contentHash: str, notesHash: opt(str), evidenceRevision: num, taskRevision: num, policyRevision: num });
 const gate = obj({ inputKey, checks: arr(obj({ criterionId: id, status: en('pass', 'fail', 'unknown'), verifier: id, detail: str })), blockers: arr(str) });
 const issue = obj({ id, category: en('unsupported_claim', 'scope', 'privacy', 'permission', 'workflow_leak', 'constraint', 'style'), severity: en('blocking', 'advisory'), relatedIds: ids, span: opt(obj({ blockId: id, start: num, end: num })), detail: str });
 const review = obj({ inputKey, issues: arr(issue), blocking: arr(str), notes: arr(note), criterionChecks: opt(arr(obj({ criterionId: id, status: en('pass', 'fail', 'unknown'), verifier: id, detail: str }))) });
-const layout = obj({ contentHash: id, themeId: id, themeVersion: id, html: id, htmlHash: id });
+const layout = obj({ contentHash: id, themeId: id, themeVersion: id, html: id, htmlHash: id, repairCount: opt(num), fallbackReason: opt(en('layout_model_failed', 'invalid_layout')) });
 const confirmation = obj({ inputKey, htmlHash: id, actor: en('editor'), confirmedAt: id });
 const human = obj({ criterionId: id, inputKey, status: en('pass', 'fail'), actor: en('editor'), verifiedAt: id });
 const receipt = obj({ id, documentId: id, contentHash: id, range: v => Array.isArray(v) && v.length === 2 && v.every(num) && v[1] > v[0], evidenceIds: ids, consumedByStage: en('brief', 'write', 'review'), contextHash: id, sourceRequirementId: opt(id) });
@@ -153,7 +154,7 @@ const stopFieldsV3 = (v: unknown) => v === undefined || !!v && typeof v === 'obj
 const modelCallRecordV3 = obj({ callId: id, stage: id, attempt: num, contractVersion: id, startedAt: str, endedAt: str, result: en('ok', 'transport_error', 'syntax_error', 'schema_error', 'semantic_error'), acceptedCount: num, quarantinedCount: num, errorCodes: arr(str), usage: opt(union(obj({ promptTokens: union(num, en(null)), completionTokens: union(num, en(null)), totalTokens: union(num, en(null)) }), en(null))), latencyMs: opt(num), modelName: opt(str), responseModelName: opt(union(str, en(null))) });
 const stopRecordV3 = obj({ code: id, class: en('external', 'input', 'internal'), stage: opt(id), retryable: bool, headline: id, detail: str, fields: opt(stopFieldsV3), actions: arr(en('retry', 'supply', 'waive', 'edit_task', 'answer', 'confirm', 'report')), traceId: id, preserved: obj({ candidateRevision: opt(num), committedRevision: opt(num), inputKey: opt(inputKey) }) });
 const runReportV3 = obj({ runId: id, startedAt: str, endedAt: str, outcome: en('needs_editor', 'ready', 'stopped', 'cancelled'), stop: opt(stopRecordV3), modelCalls: arr(modelCallRecordV3), agentDiagnostics: arr(diagnostic) });
-const session = obj({ schemaVersion: en(2), sessionId: id, revision: num, evidenceRevision: num, policyRevision: num, evidence: arr(evidence), readReceipts: arr(receipt), scopes: arr(scope), alignments: arr(alignment), claims: arr(claim), permissions: arr(permission), task, gaps: arr(gap), candidate: opt(draft), review: opt(review), layout: opt(layout), gate: opt(gate), committed: opt(obj({ artifact: draft, layout, confirmation: opt(confirmation) })), phase: en('planning', 'gathering', 'writing', 'reviewing', 'waiting_input', 'pending_confirmation', 'confirmed', 'incomplete', 'failed'), activeRunId: opt(id), lastQuestion: opt(question), lastStop: opt(obj({ code: id, unresolvedIds: ids, nextActions: arr(str) })), turns: opt(arr(turnRecordV3)), questionBatches: opt(arr(questionBatchV3)), activeBatchId: opt(id), answers: opt(arr(answerRecordV3)), gapDecisions: opt(arr(gapDecisionV3)), agentDiagnostics: opt(arr(diagnostic)), lastRun: opt(runReportV3), editorialNotes: opt(arr(note)), diagnostics: arr(diagnostic), humanVerifications: arr(human), legacy: opt(obj({ mode: en('pending', 'confirmed', 'legacy-manual', 'damaged'), title: str, text: str, html: str, confirmed: bool, originalConfirmation: () => true, raw: () => true })), selectedOutput: opt(en('candidate', 'committed', 'legacy')) });
+const session = obj({ schemaVersion: en(2), sessionId: id, revision: num, evidenceRevision: num, policyRevision: num, evidence: arr(evidence), readReceipts: arr(receipt), scopes: arr(scope), alignments: arr(alignment), claims: arr(claim), permissions: arr(permission), task, gaps: arr(gap), candidate: opt(draft), review: opt(review), layout: opt(layout), gate: opt(gate), committed: opt(obj({ artifact: draft, layout, confirmation: opt(confirmation) })), phase: en('planning', 'gathering', 'writing', 'reviewing', 'waiting_input', 'pending_confirmation', 'confirmed', 'incomplete', 'failed'), activeRunId: opt(id), lastQuestion: opt(question), lastStop: opt(obj({ code: id, unresolvedIds: ids, nextActions: arr(str) })), turns: opt(arr(turnRecordV3)), questionBatches: opt(arr(questionBatchV3)), activeBatchId: opt(id), answers: opt(arr(answerRecordV3)), gapDecisions: opt(arr(gapDecisionV3)), agentDiagnostics: opt(arr(diagnostic)), lastRun: opt(runReportV3), editorialNotes: opt(arr(note)), diagnostics: arr(diagnostic), humanVerifications: arr(human), legacy: opt(obj({ mode: en('pending', 'confirmed', 'legacy-manual', 'damaged'), title: str, text: str, html: str, confirmed: bool, originalConfirmation: () => true, raw: () => true })), selectedOutput: opt(en('candidate', 'committed', 'legacy')), mode: opt(en('audit_only')) });
 const envelope = { sessionId: id, runId: id, expectedRevision: num };
 const eventShapes: Record<string, Check>[] = [
   { type: en('evidence_loaded'), records: arr(evidence), receipts: arr(receipt) },
@@ -224,7 +225,7 @@ export const RunBudgetSchema = schema<RunBudget>(obj({ decisions: num, writes: n
 const range: Check = v => Array.isArray(v) && v.length === 2 && v.every(num) && v[1] > v[0];
 export const ToolActionSchema = schema<ToolAction>(union(
   obj({ tool: en('search'), query: id, forRequirementIds: ids }), obj({ tool: en('read'), documentId: id, sourceRequirementId: id, range: opt(range) }),
-  obj({ tool: en('write'), instructions: id, repairCriterionIds: ids }), obj({ tool: en('audit') }), obj({ tool: en('review') }), obj({ tool: en('layout'), themeId: id }), obj({ tool: en('ask'), gapIds: ids }), obj({ tool: en('submit') })
+  obj({ tool: en('write'), instructions: id, repairCriterionIds: ids }), obj({ tool: en('audit') }), obj({ tool: en('review') }), obj({ tool: en('layout'), themeId: opt(id) }), obj({ tool: en('ask'), gapIds: ids }), obj({ tool: en('submit') })
 ));
 const auditToolResult = obj({
   parseStatus: en('ok', 'degraded', 'failed'),
