@@ -1,4 +1,4 @@
-import { initDb } from '@/hooks/useDb';
+import { initDb, getDb } from '@/hooks/useDb';
 import { currentWebWorkspace } from '@/lib/webWorkspace';
 import { isWebApp } from '@/lib/platform';
 import { callSchoolLLM } from '@/lib/apiClient';
@@ -59,6 +59,9 @@ export default function Settings({ onOpenMailbox }: { onOpenMailbox?: () => void
   const [importSources, setImportSources] = useState<{ key: string; label: string }[]>([]);
   const [importSource, setImportSource] = useState('');
   const [importing, setImporting] = useState(false);
+  const [syncBusy, setSyncBusy] = useState(false);
+  const [syncInfo, setSyncInfo] = useState({ pending: 0, conflicts: 0, lastSyncedAt: null as number | null });
+  const [syncConflictRows, setSyncConflictRows] = useState<{ table: string; id: string }[]>([]);
 
   useEffect(() => {
     const workspace = currentWebWorkspace();
@@ -92,6 +95,28 @@ export default function Settings({ onOpenMailbox }: { onOpenMailbox?: () => void
       .then(setSettings)
       .finally(() => setLoading(false));
   }, []);
+
+  const loadSyncStatus = async () => {
+    const db = await getDb();
+    if (db.syncStatus) setSyncInfo(await db.syncStatus());
+    if (db.syncConflicts) setSyncConflictRows(await db.syncConflicts());
+  };
+  useEffect(() => { loadSyncStatus().catch(console.error); }, []);
+
+  const handleSync = async () => {
+    const db = await getDb();
+    if (!db.sync) return;
+    setSyncBusy(true);
+    try {
+      await db.sync();
+      await loadSyncStatus();
+      showToast('同步完成', 'success');
+    } catch {
+      showToast('同步失败，离线修改仍保留，稍后重试', 'error');
+    } finally {
+      setSyncBusy(false);
+    }
+  };
 
   const handleSave = async () => {
     if (!settings) return;
@@ -186,6 +211,17 @@ export default function Settings({ onOpenMailbox }: { onOpenMailbox?: () => void
           <span className="text-xs text-stone-500">测试会发送一条短请求，不会保存设置。</span>
         </div>
       )}
+
+      <section className="mb-8 rounded-lg border border-stone-200 bg-white p-5">
+        <h2 className="text-base font-semibold text-stone-900">云端同步</h2>
+        <p className="mt-2 text-sm text-stone-600">待同步 {syncInfo.pending} 条；待处理冲突 {syncInfo.conflicts} 条；最近同步：{syncInfo.lastSyncedAt ? new Date(syncInfo.lastSyncedAt).toLocaleString() : '尚未同步'}</p>
+        <Button className="mt-3" type="button" variant="outline" disabled={syncBusy} onClick={handleSync}>{syncBusy ? '同步中…' : '立即同步'}</Button>
+        {syncConflictRows.map(conflict => <div key={`${conflict.table}:${conflict.id}`} className="mt-3 flex flex-wrap items-center gap-2 text-sm text-stone-600">
+          <span>{conflict.table} / {conflict.id}</span>
+          <Button size="sm" variant="outline" onClick={async () => { const db = await getDb(); await db.resolveConflict?.(conflict.table, conflict.id, true); await loadSyncStatus(); }}>保留本地</Button>
+          <Button size="sm" variant="outline" onClick={async () => { const db = await getDb(); await db.resolveConflict?.(conflict.table, conflict.id, false); await loadSyncStatus(); }}>保留云端</Button>
+        </div>)}
+      </section>
 
       {importSources.length > 0 && <section className="mb-8 rounded-lg border border-stone-200 bg-white p-5">
         <h2 className="text-base font-semibold text-stone-900">导入本地旧数据</h2>

@@ -24,6 +24,7 @@ export default defineConfig(({ mode }) => {
   const webProxy = { ...schoolModelProxy, ...(mailTarget ? {
     '/foeflow/mail/': { target: mailTarget, timeout: 25_000, proxyTimeout: 25_000 },
     '/foeflow/model/': { target: mailTarget, timeout: 120_000, proxyTimeout: 120_000 },
+    '/foeflow/sync/': { target: mailTarget, timeout: 25_000, proxyTimeout: 25_000 },
   } : {}) }
   return {
     plugins: [react()],

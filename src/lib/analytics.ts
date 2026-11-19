@@ -40,16 +40,18 @@ export interface AnalyticsEventRow {
 export async function track(name: EventName, properties: Record<string, Primitive> = {}): Promise<void> {
   const allowed = new Set<string>(EVENT_FIELDS[name]);
   const clean = Object.fromEntries(Object.entries(properties).filter(([key]) => allowed.has(key)));
+  const eventId = crypto.randomUUID();
   const db = await getDb();
   await db.execute(
     `INSERT INTO analytics_events (
       event_id, name, occurred_at, workspace_id, app_session_id, session_id, run_id, audit_id, draft_id, schema_version, properties_json
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
-      crypto.randomUUID(), name, Date.now(), currentWebWorkspace(), APP_SESSION_ID,
+      eventId, name, Date.now(), currentWebWorkspace(), APP_SESSION_ID,
       properties.sessionId ?? null, properties.runId ?? null, properties.auditId ?? null, properties.draftId ?? null,
       1, JSON.stringify(clean),
     ],
+    { table: 'analytics_events', ids: [eventId], deleted: false },
   );
 }
 
@@ -91,7 +93,7 @@ export async function startAgentRun(input: { runId: string; sessionId: string; s
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [input.runId, input.sessionId, input.startedAt, null, 'needs_editor', input.trigger, null, input.inputHash, input.candidateHash,
       promptHashes(), '[]', 'v3', APP_VERSION, 0, 0, 0, 0, 0, ''],
-  );
+    { table: 'agent_runs', ids: [input.runId], deleted: false },  );
 }
 
 export async function finishAgentRun(report: RunReport, input: { inputHash: string; candidateHash: string | null; gateBlockCount: number; trigger: string }): Promise<void> {
@@ -109,6 +111,7 @@ export async function finishAgentRun(report: RunReport, input: { inputHash: stri
     [Date.parse(report.endedAt), report.outcome, input.trigger, report.stop?.code ?? null, input.inputHash, input.candidateHash,
       promptHashes(), JSON.stringify(modelNames), 'v3', APP_VERSION, tokens, latency, writeCount, input.gateBlockCount,
       Math.max(0, writeCount - 1), stableJson(report), report.runId],
+    { table: 'agent_runs', ids: [report.runId], deleted: false },
   );
 }
 

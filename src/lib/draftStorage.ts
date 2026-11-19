@@ -53,14 +53,15 @@ export async function saveDraft(draft: GeneratedDraft): Promise<void> {
       draft.contentHtml,
       draft.contentText,
       draft.createdAt,
-    ]
+    ],
+    { table: 'generated_drafts', ids: [draft.id], deleted: false },
   );
   await db.flush?.();
 }
 
 export async function deleteDraft(id: string): Promise<void> {
   const db = await getDb();
-  await db.execute('DELETE FROM generated_drafts WHERE id = ?', [id]);
+  await db.execute('DELETE FROM generated_drafts WHERE id = ?', [id], { table: 'generated_drafts', ids: [id], deleted: true });
 }
 
 /** Agent workspace drafts contain no session, evidence, notes, gaps or permissions. */

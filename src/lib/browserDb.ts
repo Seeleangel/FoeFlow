@@ -1,5 +1,6 @@
 import initSqlJs, { type Database, type SqlValue } from 'sql.js'
 import wasmUrl from 'sql.js/dist/sql-wasm.wasm?url'
+import { captureMutation, syncWorkspace, resolveConflict, syncStatus, syncConflicts, type MutationMeta } from './syncClient'
 
 const STORE = 'workspace'
 const LEGACY_KEY = 'sqlite'
@@ -128,8 +129,26 @@ export async function openBrowserDb(workspace: string) {
 
   return {
     flush,
-    execute(query: string, values?: unknown[]) {
-      return execute((db) => { db.run(query, values as SqlValue[] | undefined); return { rowsAffected: db.getRowsModified() } })
+    sync: async () => {
+      await flush();
+      const db = await loadCache();
+      await syncWorkspace(db, operation => {
+        pending.push(operation as Operation<unknown>);
+      });
+      await flush();
+    },
+    resolveConflict: async (table: string, rowId: string, useLocal: boolean) => {
+      await flush();
+      const db = await loadCache();
+      await resolveConflict(db, table, rowId, useLocal, operation => {
+        pending.push(operation as Operation<unknown>);
+      });
+      await flush();
+    },
+    syncStatus: async () => syncStatus(await loadCache()),
+    syncConflicts: async () => syncConflicts(await loadCache()),
+    execute(query: string, values?: unknown[], meta?: MutationMeta) {
+      return execute((db) => { db.run(query, values as SqlValue[] | undefined); if (meta) captureMutation(db, meta); return { rowsAffected: db.getRowsModified() } })
     },
     select<T>(query: string, values?: unknown[]) {
       return loadCache().then(db => {

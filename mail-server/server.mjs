@@ -8,6 +8,7 @@ import { downloadAttachment163, fetchInbox163, MailboxError, openMessage163 } fr
 
 const PREFIX = '/foeflow/mail/';
 const MODEL_PREFIX = '/foeflow/model/';
+const SYNC_PREFIX = '/foeflow/sync/';
 const COOKIE = 'foeflow_session';
 const LEGACY_COOKIE = 'foeflow_mail_session';
 
@@ -18,6 +19,12 @@ class HttpError extends Error {
   }
 }
 const fail = (status, code) => { throw new HttpError(status, code); };
+const SYNC_IDS = Object.freeze({
+  user_articles: 'id', generated_drafts: 'id', audit_records: 'id', style_templates: 'id',
+  golden_candidates: 'audit_id', analytics_events: 'event_id', agent_runs: 'run_id', settings: 'key',
+});
+const SETTING_KEYS = new Set(['modelName', 'brandColor', 'enabledAuditRules', 'hasSeenWelcome', 'pricingJson']);
+const FORBIDDEN_SYNC_KEYS = new Set(['apiKey', 'imapAuthCode', 'audit_draft', 'generator-session', 'imap_emails']);
 
 async function jsonBody(req, maxBytes = 8192) {
   if (req.headers['content-type']?.split(';')[0].trim() !== 'application/json') fail(415, 'json_required');
@@ -137,6 +144,75 @@ export function createMailServer({ dbPath, key, origin, fetchMail = fetchInbox16
     return { uid: body.uid, uidValidity: body.uidValidity };
   }
 
+  function syncPull(accountId, url) {
+    const cursor = Number(url.searchParams.get('cursor') ?? 0);
+    const limit = Math.min(500, Math.max(1, Number(url.searchParams.get('limit') ?? 500)));
+    if (!Number.isSafeInteger(cursor) || cursor < 0 || !Number.isSafeInteger(limit)) fail(400, 'invalid_cursor');
+    const rows = db.prepare('SELECT table_name,row_id,rev,cursor,data_json,deleted FROM sync_rows WHERE account_id=? AND cursor>? ORDER BY cursor LIMIT ?').all(accountId, cursor, limit + 1);
+    const hasMore = rows.length > limit;
+    return { changes: rows.slice(0, limit).map(row => ({ table: row.table_name, id: row.row_id, rev: row.rev, cursor: row.cursor, data: JSON.parse(row.data_json), deleted: !!row.deleted })), cursor: rows.length ? rows[Math.min(rows.length, limit) - 1].cursor : cursor, hasMore };
+  }
+
+  function syncPush(accountId, body) {
+    if (typeof body.batchId !== 'string' || !/^[a-zA-Z0-9_-]{8,80}$/.test(body.batchId) || !Array.isArray(body.changes) || body.changes.length > 500 ||
+        (body.deviceId !== undefined && (typeof body.deviceId !== 'string' || !/^[a-zA-Z0-9_-]{8,80}$/.test(body.deviceId)))) fail(400, 'invalid_batch');
+    const requestHash = digest(JSON.stringify(body.changes));
+    const cached = db.prepare('SELECT response_json,request_hash FROM sync_batches WHERE account_id=? AND batch_id=?').get(accountId, body.batchId);
+    if (cached) {
+      if (cached.request_hash !== requestHash) fail(409, 'batch_conflict');
+      return JSON.parse(cached.response_json);
+    }
+    const response = { batchId: body.batchId, changes: [], conflicts: [], copies: [], cursor: db.prepare('SELECT cursor FROM sync_state WHERE account_id=?').get(accountId)?.cursor ?? 0 };
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      for (let change of body.changes) {
+        const idKey = SYNC_IDS[change.table];
+        if (!idKey || !change.data || typeof change.data !== 'object' || Array.isArray(change.data) || typeof change.id !== 'string' || !Number.isSafeInteger(change.baseRev) || change.baseRev < 0) fail(400, 'invalid_change');
+        if (change.table === 'settings' && !SETTING_KEYS.has(change.id) && !String(change.id).startsWith('prompt.')) {
+          if (FORBIDDEN_SYNC_KEYS.has(change.id)) fail(400, 'forbidden_field');
+          continue;
+        }
+        if (change.data[idKey] !== change.id) fail(400, 'id_mismatch');
+        if (Object.keys(change.data).some(key => FORBIDDEN_SYNC_KEYS.has(key))) fail(400, 'forbidden_field');
+        if (change.data.source_type === 'built-in' || change.data.mode === 'generator-session') continue;
+        const current = db.prepare('SELECT rev,cursor,data_json,deleted,device_id FROM sync_rows WHERE account_id=? AND table_name=? AND row_id=?').get(accountId, change.table, change.id);
+        const baseRev = current?.rev ?? 0;
+        const crossDeviceDraft = change.table === 'generated_drafts' && body.deviceId && current?.device_id && current.device_id !== body.deviceId;
+        if (current && (baseRev !== change.baseRev || crossDeviceDraft) && !change.force) {
+          if (change.table === 'analytics_events') continue;
+          if (change.table === 'generated_drafts') {
+            const originalCursor = ++response.cursor;
+            const original = JSON.parse(current.data_json);
+            db.prepare(`INSERT INTO sync_rows (account_id,table_name,row_id,rev,cursor,data_json,deleted,updated_at,device_id) VALUES (?,?,?,?,?,?,?,?,?)
+              ON CONFLICT(account_id,table_name,row_id) DO UPDATE SET rev=excluded.rev,cursor=excluded.cursor,data_json=excluded.data_json,deleted=excluded.deleted,updated_at=excluded.updated_at,device_id=excluded.device_id`)
+              .run(accountId, change.table, change.id, baseRev + 1, originalCursor, current.data_json, current.deleted, Date.now(), current.device_id);
+            response.changes.push({ table: change.table, id: change.id, rev: baseRev + 1, cursor: originalCursor, data: original, deleted: !!current.deleted });
+            const copyId = crypto.randomUUID();
+            const copy = { ...change.data, [idKey]: copyId };
+            response.copies.push({ table: change.table, from: change.id, id: copyId, data: copy, deleted: !!change.deleted });
+            change = { ...change, id: copyId, data: copy, baseRev: 0 };
+          } else {
+            response.conflicts.push({ table: change.table, id: change.id, cloud: JSON.parse(current.data_json), baseRev });
+            continue;
+          }
+        }
+        const cursor = ++response.cursor;
+        const deleted = change.deleted ? 1 : 0;
+        db.prepare(`INSERT INTO sync_rows (account_id,table_name,row_id,rev,cursor,data_json,deleted,updated_at,device_id) VALUES (?,?,?,?,?,?,?,?,?)
+          ON CONFLICT(account_id,table_name,row_id) DO UPDATE SET rev=excluded.rev,cursor=excluded.cursor,data_json=excluded.data_json,deleted=excluded.deleted,updated_at=excluded.updated_at,device_id=excluded.device_id`)
+          .run(accountId, change.table, change.id, baseRev + 1, cursor, JSON.stringify(change.data), deleted, Date.now(), body.deviceId ?? null);
+        db.prepare('INSERT INTO sync_state (account_id,cursor) VALUES (?,?) ON CONFLICT(account_id) DO UPDATE SET cursor=excluded.cursor').run(accountId, cursor);
+        response.changes.push({ table: change.table, id: change.id, rev: baseRev + 1, cursor, data: change.data, deleted: !!deleted });
+      }
+      db.prepare('INSERT INTO sync_batches (account_id,batch_id,response_json,request_hash) VALUES (?,?,?,?)').run(accountId, body.batchId, JSON.stringify(response), requestHash);
+      db.exec('COMMIT');
+      return response;
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
   const server = createServer(async (req, res) => {
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.setHeader('Cache-Control', 'no-store');
@@ -145,7 +221,7 @@ export function createMailServer({ dbPath, key, origin, fetchMail = fetchInbox16
     const reply = (status, body) => { res.writeHead(status); res.end(JSON.stringify(body)); };
     try {
       const path = req.url;
-      if (typeof path !== 'string' || (!path.startsWith(PREFIX) && !path.startsWith(MODEL_PREFIX))) fail(404, 'not_found');
+      if (typeof path !== 'string' || (!path.startsWith(PREFIX) && !path.startsWith(MODEL_PREFIX) && !path.startsWith(SYNC_PREFIX))) fail(404, 'not_found');
       if (!['GET', 'POST', 'DELETE'].includes(req.method)) fail(405, 'method_not_allowed');
       if (req.method !== 'GET' && req.headers.origin !== origin) fail(403, 'origin_denied');
       const action = path.slice(PREFIX.length);
@@ -270,6 +346,12 @@ export function createMailServer({ dbPath, key, origin, fetchMail = fetchInbox16
           await finished(res, { cleanup: true }).catch(() => { /* Interrupted downloads do not leave data on disk. */ });
         });
         return;
+      }
+      if (path.startsWith(SYNC_PREFIX)) {
+        const action = path.slice(SYNC_PREFIX.length);
+        if (req.method === 'GET' && action.startsWith('pull')) return reply(200, syncPull(account.id, new URL(path, 'http://localhost')));
+        if (req.method === 'POST' && action === 'push') return reply(200, syncPush(account.id, await jsonBody(req, 20 * 1024 * 1024)));
+        fail(404, 'not_found');
       }
       if (path.startsWith(MODEL_PREFIX)) {
         if (req.method !== 'POST') fail(405, 'method_not_allowed');

@@ -81,7 +81,8 @@ export async function saveSettings(settings: AppSettings): Promise<void> {
   for (const [key, value] of entries) {
     await db.execute(
       'INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)',
-      [key, value]
+      [key, value],
+      { table: 'settings', ids: [key], deleted: false },
     );
   }
 }

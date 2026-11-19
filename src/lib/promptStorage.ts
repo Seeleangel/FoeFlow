@@ -290,7 +290,8 @@ export async function savePromptTemplates(templates: PromptTemplates): Promise<v
   for (const [key, value] of entries) {
     await db.execute(
       'INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)',
-      [key, value]
+      [key, value],
+      { table: 'settings', ids: [key], deleted: false },
     );
   }
 }

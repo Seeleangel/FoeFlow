@@ -51,14 +51,15 @@ export async function saveTemplate(template: StyleTemplate): Promise<void> {
       template.sampleSnippets,
       template.createdAt,
       template.updatedAt,
-    ]
+    ],
+    { table: 'style_templates', ids: [template.id], deleted: false },
   );
   console.log('[saveTemplate] Saved successfully:', template.id);
 }
 
 export async function deleteTemplate(id: string): Promise<void> {
   const db = await getDb();
-  await db.execute('DELETE FROM style_templates WHERE id = ?', [id]);
+  await db.execute('DELETE FROM style_templates WHERE id = ?', [id], { table: 'style_templates', ids: [id], deleted: true });
 }
 
 export async function getAllUserArticles(): Promise<UserArticle[]> {
@@ -107,13 +108,14 @@ export async function saveUserArticle(article: UserArticle): Promise<void> {
       article.templateId,
       JSON.stringify(article.tags),
       article.createdAt,
-    ]
+    ],
+    { table: 'user_articles', ids: [article.id], deleted: false },
   );
 }
 
 export async function deleteUserArticle(id: string): Promise<void> {
   const db = await getDb();
-  await db.execute('DELETE FROM user_articles WHERE id = ?', [id]);
+  await db.execute('DELETE FROM user_articles WHERE id = ?', [id], { table: 'user_articles', ids: [id], deleted: true });
 }
 
 /** Read-only source port: never returns params, HTML, API configuration or session checkpoints. */

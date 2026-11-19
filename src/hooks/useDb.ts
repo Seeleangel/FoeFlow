@@ -3,8 +3,12 @@ import { currentWebWorkspace } from '@/lib/webWorkspace';
 
 interface WorkspaceDb {
   select<T>(query: string, bindValues?: unknown[]): Promise<T>;
-  execute(query: string, bindValues?: unknown[]): Promise<unknown>;
+  execute(query: string, bindValues?: unknown[], meta?: { table: string; ids: string[]; deleted?: boolean }): Promise<unknown>;
   flush?(): Promise<void>;
+  sync?(): Promise<void>;
+  resolveConflict?(table: string, rowId: string, useLocal: boolean): Promise<void>;
+  syncStatus?(): Promise<{ pending: number; conflicts: number; lastSyncedAt: number | null }>;
+  syncConflicts?(): Promise<{ table: string; id: string }[]>;
 }
 
 let dbInstance: Promise<WorkspaceDb> | undefined;
@@ -101,6 +105,33 @@ export async function initDb(): Promise<void> {
         session_id TEXT,
         added_at INTEGER
       )`,
+      `CREATE TABLE IF NOT EXISTS sync_outbox (
+        mutation_id TEXT PRIMARY KEY,
+        table_name TEXT NOT NULL,
+        row_id TEXT NOT NULL,
+        base_rev INTEGER NOT NULL,
+        data_json TEXT NOT NULL,
+        deleted INTEGER NOT NULL DEFAULT 0
+      )`,
+      `CREATE TABLE IF NOT EXISTS sync_meta (
+        cursor INTEGER NOT NULL DEFAULT 0,
+        device_id TEXT NOT NULL,
+        last_synced_at INTEGER
+      )`,
+      `CREATE TABLE IF NOT EXISTS sync_row_revs (
+        table_name TEXT NOT NULL,
+        row_id TEXT NOT NULL,
+        rev INTEGER NOT NULL DEFAULT 0,
+        deleted INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY(table_name,row_id)
+      )`,
+      `CREATE TABLE IF NOT EXISTS sync_conflicts (
+        table_name TEXT NOT NULL,
+        row_id TEXT NOT NULL,
+        cloud_rev INTEGER NOT NULL,
+        cloud_json TEXT NOT NULL,
+        PRIMARY KEY(table_name,row_id)
+      )`,
       `CREATE TABLE IF NOT EXISTS generated_drafts (
         id TEXT PRIMARY KEY,
         template_id TEXT,
@@ -138,6 +169,8 @@ export async function initDb(): Promise<void> {
     if (!auditColumnNames.has('prompt_hash')) await db.execute('ALTER TABLE audit_records ADD COLUMN prompt_hash TEXT');
     const goldenColumns = await db.select<{ name: string }[]>('PRAGMA table_info(golden_candidates)');
     if (!goldenColumns.some(column => column.name === 'session_id')) await db.execute('ALTER TABLE golden_candidates ADD COLUMN session_id TEXT');
+    const conflictColumns = await db.select<{ name: string }[]>('PRAGMA table_info(sync_conflicts)');
+    if (!conflictColumns.some(column => column.name === 'cloud_rev')) await db.execute('ALTER TABLE sync_conflicts ADD COLUMN cloud_rev INTEGER DEFAULT 0');
     console.log('[DB] Migrations complete, seeding templates...');
     await seedBuiltinTemplates();
     console.log('[DB] Initialization complete!');

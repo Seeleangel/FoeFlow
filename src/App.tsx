@@ -1,5 +1,5 @@
 import { useState, useEffect, Component, type ReactNode } from 'react';
-import { initDb } from '@/hooks/useDb';
+import { initDb, getDb } from '@/hooks/useDb';
 import { track, APP_VERSION } from '@/lib/analytics';
 import Layout from '@/components/Layout';
 import Dashboard from '@/pages/Dashboard';
@@ -61,11 +61,18 @@ function Workspace({ account }: { account?: WebAccount }) {
         void track('app_opened', { appVersion: APP_VERSION }).catch(console.error);
         void track('page_viewed', { page }).catch(console.error);
         setReady(true);
+        void getDb().then(db => db.sync?.()).catch(() => {});
       })
       .catch((err) => {
         console.error('Failed to initialize app:', err);
         setError(String(err));
       });
+  }, []);
+
+  useEffect(() => {
+    const sync = () => { void getDb().then(db => db.sync?.()).catch(() => {}); };
+    window.addEventListener('online', sync);
+    return () => window.removeEventListener('online', sync);
   }, []);
 
   if (error) {

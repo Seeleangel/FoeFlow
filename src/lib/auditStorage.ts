@@ -83,20 +83,21 @@ export async function saveAuditRecord(record: AuditRecord): Promise<void> {
       record.inputHash,
       record.promptHash,
       record.createdAt,
-    ]
+    ],
+    { table: 'audit_records', ids: [record.id], deleted: false },
   );
   await db.flush?.();
 }
 
 export async function updateAuditFeedback(id: string, feedback: AuditRecord['feedback']): Promise<void> {
   const db = await getDb();
-  await db.execute('UPDATE audit_records SET feedback_json = ? WHERE id = ?', [JSON.stringify(feedback), id]);
+  await db.execute('UPDATE audit_records SET feedback_json = ? WHERE id = ?', [JSON.stringify(feedback), id], { table: 'audit_records', ids: [id], deleted: false });
   await db.flush?.();
 }
 
 export async function deleteAuditRecord(id: string): Promise<void> {
   const db = await getDb();
-  await db.execute('DELETE FROM audit_records WHERE id = ?', [id]);
+  await db.execute('DELETE FROM audit_records WHERE id = ?', [id], { table: 'audit_records', ids: [id], deleted: true });
 }
 
 // ── 审核输入草稿（切换页面后恢复） ──
