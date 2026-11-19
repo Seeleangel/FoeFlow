@@ -25,7 +25,9 @@ test('model proxy requires session and fixed upstream, then enforces account rat
   assert.equal((await post('/foeflow/model/not-an-upstream', { apiUrl: 'https://attacker.invalid' })).status, 404);
   assert.equal((await fetch(base + '/foeflow/model/chat/completions', { method: 'POST', headers: { Origin: 'https://foeflow.test', 'Content-Type': 'application/json' }, body: '{}' })).status, 401);
   for (let index = 0; index < 19; index++) await post('/foeflow/model/chat/completions');
-  assert.equal((await post('/foeflow/model/chat/completions')).status, 429);
+  const limited = await post('/foeflow/model/chat/completions');
+  assert.equal(limited.status, 429);
+  assert.deepEqual(await limited.json(), { error: 'slow_down' });
 });
 
 test('model proxy hides upstream error bodies', async (t) => {

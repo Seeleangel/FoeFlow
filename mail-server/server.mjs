@@ -24,7 +24,7 @@ const SYNC_IDS = Object.freeze({
   golden_candidates: 'audit_id', analytics_events: 'event_id', agent_runs: 'run_id', settings: 'key',
 });
 const SETTING_KEYS = new Set(['modelName', 'brandColor', 'enabledAuditRules', 'hasSeenWelcome', 'pricingJson']);
-const FORBIDDEN_SYNC_KEYS = new Set(['apiKey', 'imapAuthCode', 'audit_draft', 'generator-session', 'imap_emails']);
+const FORBIDDEN_SYNC_KEYS = new Set(['apiKey', 'imapAuthCode', 'audit_draft', 'generator-session', 'imap_emails', 'account_id', 'accountId', 'workspace_id', 'workspaceId', 'authCode', 'password_hash', 'sealed_config']);
 
 async function jsonBody(req, maxBytes = 8192) {
   if (req.headers['content-type']?.split(';')[0].trim() !== 'application/json') fail(415, 'json_required');
@@ -155,6 +155,7 @@ export function createMailServer({ dbPath, key, origin, fetchMail = fetchInbox16
 
   function syncPush(accountId, body) {
     if (typeof body.batchId !== 'string' || !/^[a-zA-Z0-9_-]{8,80}$/.test(body.batchId) || !Array.isArray(body.changes) || body.changes.length > 500 ||
+        body.accountId !== undefined || body.account_id !== undefined || body.workspaceId !== undefined || body.workspace_id !== undefined ||
         (body.deviceId !== undefined && (typeof body.deviceId !== 'string' || !/^[a-zA-Z0-9_-]{8,80}$/.test(body.deviceId)))) fail(400, 'invalid_batch');
     const requestHash = digest(JSON.stringify(body.changes));
     const cached = db.prepare('SELECT response_json,request_hash FROM sync_batches WHERE account_id=? AND batch_id=?').get(accountId, body.batchId);
@@ -167,7 +168,8 @@ export function createMailServer({ dbPath, key, origin, fetchMail = fetchInbox16
     try {
       for (let change of body.changes) {
         const idKey = SYNC_IDS[change.table];
-        if (!idKey || !change.data || typeof change.data !== 'object' || Array.isArray(change.data) || typeof change.id !== 'string' || !Number.isSafeInteger(change.baseRev) || change.baseRev < 0) fail(400, 'invalid_change');
+        if (!idKey || !change.data || typeof change.data !== 'object' || Array.isArray(change.data) || typeof change.id !== 'string' ||
+            change.id.length < 1 || change.id.length > 200 || /[\x00-\x1f\x7f]/.test(change.id) || !Number.isSafeInteger(change.baseRev) || change.baseRev < 0) fail(400, 'invalid_change');
         if (change.table === 'settings' && !SETTING_KEYS.has(change.id) && !String(change.id).startsWith('prompt.')) {
           if (FORBIDDEN_SYNC_KEYS.has(change.id)) fail(400, 'forbidden_field');
           continue;

@@ -6,7 +6,7 @@ npm run build:web
 npm run preview:web -- --host 127.0.0.1
 ```
 
-浏览终端给出的地址加上 `/foeflow/`。网页产物位于 `dist-web/`，与桌面构建的 `dist/` 分开。网页版不连接许可证服务，稿件无需服务器数据库。网页静态托管与 Node.js 账号服务配合；文稿仍在浏览器保存。
+浏览终端给出的地址加上 `/foeflow/`。网页产物位于 `dist-web/`。网页版采用本地优先存储，文章、草稿和审核输入会同步到 Node.js 账号服务；静态托管需与该服务配合。
 
 ## HTTPS 托管
 
@@ -36,6 +36,38 @@ python3 tests/web/smoke.py
 服务配置 `/etc/foeflow-mail/server.env` 包含 `FOEFLOW_MAIL_DB`（私有 SQLite 路径）、`FOEFLOW_MAIL_ORIGIN`（实际 HTTPS 来源，不带路径）、`FOEFLOW_MAIL_PORT`（空闲端口）及 `ECNU_API_KEY`（模型上游密钥）。邮箱加密密钥沿用既有私有文件，重部署不得重新生成覆盖；数据库与密钥分别备份并限制访问。
 
 本地开发在仓库根目录执行 `npm run dev:full`，会同时启动 mail-server 与 Vite，并默认配置 `FOEFLOW_MAIL_DEV_TARGET`、本地数据库和 `~/.foeflow/mail-key`。需要真实模型时另设 `ECNU_API_KEY`；mock 评估无需该变量。
+
+## 备份与恢复
+
+**备份包含文章、草稿、审核输入及加密的邮箱授权配置，必须按私密数据限制访问和传输。** SQLite 与 `mail-key` 必须一起备份；重新生成 `mail-key` 会使历史邮箱配置无法解密。不要把备份放进 Web 发布目录。
+
+服务运行期间也可执行一致性备份；输出目录必须不存在，脚本不会覆盖旧备份：
+
+```sh
+node /opt/foeflow-mail/current/backup.mjs \
+  /var/lib/foeflow-mail/mail.sqlite \
+  /etc/foeflow-mail/key \
+  /var/backups/foeflow-manual-20261119
+chmod 600 /var/backups/foeflow-manual-20261119/mail.sqlite \
+  /var/backups/foeflow-manual-20261119/mail-key
+```
+
+恢复到干净目录并验证登录、邮件和云端数据：
+
+```sh
+systemctl stop foeflow-mail
+install -d -m 700 /var/lib/foeflow-mail-restored
+install -m 600 /var/backups/foeflow-manual-20261119/mail.sqlite /var/lib/foeflow-mail-restored/mail.sqlite
+install -m 600 /var/backups/foeflow-manual-20261119/mail-key /var/lib/foeflow-mail-restored/mail-key
+FOEFLOW_MAIL_DB=/var/lib/foeflow-mail-restored/mail.sqlite \
+FOEFLOW_MAIL_KEY_FILE=/var/lib/foeflow-mail-restored/mail-key \
+FOEFLOW_MAIL_ORIGIN=https://foeflow.example.edu.cn \
+FOEFLOW_MAIL_PORT=3000 \
+ECNU_API_KEY="$ECNU_API_KEY" \
+node /opt/foeflow-mail/current/server.mjs
+```
+
+使用原账号登录，检查邮件及文章、草稿、审核记录。验证完成后恢复原 `FOEFLOW_MAIL_DB` 和 systemd 密钥配置，再执行 `systemctl start foeflow-mail`。本流程仅按需手动执行，不配置定时任务。
 
 网页入口统一登录，用户名和密码自助注册，不使用邀请码。原邮件账号与邮箱配置可继续使用。网页登录会话保护邮件接口及固定校内模型转发，代理需启用 Nginx 的 `auth_request`。邮件按 30 封分页读取收件箱，已读样式以 163 的实际状态为准。
 

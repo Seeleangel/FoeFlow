@@ -51,7 +51,7 @@ async function request(path: string, body?: unknown): Promise<Response> {
 
 type Writer = (operation: (db: Database) => void) => void;
 
-export async function syncWorkspace(db: Database, writer: Writer = operation => operation(db)): Promise<void> {
+export async function syncWorkspace(db: Database, writer: Writer = operation => operation(db)): Promise<{ deviceId: string; rowCount: number; conflictCount: number }> {
   const meta = one(db, 'SELECT cursor,device_id FROM sync_meta LIMIT 1', []) as unknown as { cursor: number; device_id: string | null } | undefined;
   const deviceId = meta?.device_id ?? crypto.randomUUID();
   if (!meta?.device_id) {
@@ -72,6 +72,8 @@ export async function syncWorkspace(db: Database, writer: Writer = operation => 
   pending.free();
   const rows = [...latest.values()];
   const acknowledged = new Map<string, Set<string>>();
+  let rowCount = 0;
+  let conflictCount = 0;
   for (let offset = 0; offset < rows.length; offset += 500) {
     const batchRows = rows.slice(offset, offset + 500);
     const mutationIds = batchRows.flatMap(row => mutationIdsByRow.get(`${row.table_name}:${row.row_id}`) ?? []);
@@ -79,6 +81,8 @@ export async function syncWorkspace(db: Database, writer: Writer = operation => 
     const response = await request('/foeflow/sync/push', { batchId: batchId(mutationIds), deviceId, changes });
     if (!response.ok) throw new Error('sync_push_failed');
     const result = await response.json() as SyncResponse;
+    rowCount += batchRows.length;
+    conflictCount += result.conflicts.length + result.copies.length;
     for (const conflict of result.conflicts) {
       writer(target => target.run('INSERT OR REPLACE INTO sync_conflicts (table_name,row_id,cloud_rev,cloud_json) VALUES (?,?,?,?)', [conflict.table, conflict.id, conflict.baseRev, JSON.stringify(conflict.cloud)]));
     }
@@ -107,6 +111,7 @@ export async function syncWorkspace(db: Database, writer: Writer = operation => 
   }
   writer(target => target.run('DELETE FROM sync_meta'));
   writer(target => target.run('INSERT INTO sync_meta (cursor,device_id,last_synced_at) VALUES (?,?,?)', [cursor, deviceId, Date.now()]));
+  return { deviceId, rowCount, conflictCount };
 }
 
 function applyMirror(db: Database, table: string, rowId: string, rev: number, data: Record<string, unknown>, deleted: boolean, write: Writer, acknowledgedIds?: Set<string>, force = false): void {
@@ -163,6 +168,6 @@ export async function syncConflicts(db: Database) {
 export async function syncStatus(db: Database) {
   const pending = one(db, 'SELECT COUNT(*) AS count FROM sync_outbox', []) as unknown as { count: number };
   const conflicts = one(db, 'SELECT COUNT(*) AS count FROM sync_conflicts', []) as unknown as { count: number };
-  const meta = one(db, 'SELECT last_synced_at FROM sync_meta LIMIT 1', []) as unknown as { last_synced_at: number | null } | undefined;
-  return { pending: pending.count, conflicts: conflicts.count, lastSyncedAt: meta?.last_synced_at ?? null };
+  const meta = one(db, 'SELECT last_synced_at,device_id FROM sync_meta LIMIT 1', []) as unknown as { last_synced_at: number | null; device_id: string | null } | undefined;
+  return { pending: pending.count, conflicts: conflicts.count, lastSyncedAt: meta?.last_synced_at ?? null, deviceId: meta?.device_id ?? null };
 }

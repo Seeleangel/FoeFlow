@@ -5,9 +5,9 @@ interface WorkspaceDb {
   select<T>(query: string, bindValues?: unknown[]): Promise<T>;
   execute(query: string, bindValues?: unknown[], meta?: { table: string; ids: string[]; deleted?: boolean }): Promise<unknown>;
   flush?(): Promise<void>;
-  sync?(): Promise<void>;
+  sync?(): Promise<{ deviceId: string; rowCount: number; conflictCount: number }>;
   resolveConflict?(table: string, rowId: string, useLocal: boolean): Promise<void>;
-  syncStatus?(): Promise<{ pending: number; conflicts: number; lastSyncedAt: number | null }>;
+  syncStatus?(): Promise<{ pending: number; conflicts: number; lastSyncedAt: number | null; deviceId: string | null }>;
   syncConflicts?(): Promise<{ table: string; id: string }[]>;
 }
 

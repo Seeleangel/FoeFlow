@@ -19,6 +19,8 @@ const EVENT_FIELDS = {
   draft_saved: ['mode', 'contentHash', 'sessionId', 'draftId'],
   html_copied: ['contentHash', 'sessionId'],
   word_exported: ['contentHash', 'sessionId'],
+  sync_completed: ['deviceId', 'rowCount', 'conflictCount'],
+  sync_failed: ['deviceId', 'errorCode'],
 } as const;
 type EventName = keyof typeof EVENT_FIELDS;
 type Primitive = string | number | boolean | null;

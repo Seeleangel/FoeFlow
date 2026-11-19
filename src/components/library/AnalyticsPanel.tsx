@@ -118,6 +118,13 @@ export default function AnalyticsPanel() {
       </section>
 
       <section className="p-4 border border-stone-200 rounded-lg bg-white">
+        <h3 className="text-sm font-semibold text-stone-800 mb-3">云端同步</h3>
+        <p className="text-sm text-stone-600">近 7 天成功率（不计网络失败）：{metrics?.sync.successRate == null ? '—' : `${(metrics.sync.successRate * 100).toFixed(1)}%`}；冲突率：{metrics?.sync.conflictRate == null ? '—' : `${(metrics.sync.conflictRate * 100).toFixed(1)}%`}；本机待同步：{metrics?.sync.pending ?? '—'}</p>
+        <p className="text-xs text-stone-500 mt-2">网络失败 {metrics?.sync.networkFailures ?? 0}；服务失败 {metrics?.sync.serviceFailures ?? 0}；原因：{metrics?.sync.failureReasons.map(item => `${item.code} ${item.count}`).join(' · ') || '暂无'}</p>
+        {!!metrics?.sync.devices.length && <table className="w-full text-xs mt-3"><tbody>{metrics.sync.devices.map(device => <tr key={device.deviceId} className="border-b border-stone-50 last:border-0"><td className="py-2" title={device.deviceId}>{device.deviceId.slice(0, 8)}…</td><td className="py-2">活跃 {new Date(device.lastActiveAt).toLocaleString()}</td><td className="py-2 text-right">成功 {device.successes}/{device.runs} · {device.rowCount} 行 · 冲突 {device.conflictCount}</td></tr>)}</tbody></table>}
+      </section>
+
+      <section className="p-4 border border-stone-200 rounded-lg bg-white">
         <h3 className="text-sm font-semibold text-stone-800 mb-2">Prompt 前后对比</h3>
         <p className="text-xs text-amber-700 mb-3">观察性对比，非因果结论；因果验证请使用离线回放。</p>
         {metrics?.promptComparisons.length ? metrics.promptComparisons.map(group => <div key={group.key} className="mb-3 text-xs"><p className="text-stone-500 mb-1">{group.key}{group.insufficient && '（样本量不足）'}</p>{group.variants.map(variant => <p key={variant.promptHash} className="py-1">{variant.promptHash.slice(0, 12)}…：ready {(variant.readyRate * 100).toFixed(0)}%，返工 {variant.averageRework.toFixed(1)}，{variant.totalTokens} tokens，门禁 {(variant.gateRate * 100).toFixed(0)}%</p>)}</div>) : <p className="text-sm text-stone-400">样本不足，至少需要同输入同模型的两个 prompt 版本。</p>}

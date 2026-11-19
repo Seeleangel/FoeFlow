@@ -132,10 +132,16 @@ export async function openBrowserDb(workspace: string) {
     sync: async () => {
       await flush();
       const db = await loadCache();
-      await syncWorkspace(db, operation => {
-        pending.push(operation as Operation<unknown>);
-      });
-      await flush();
+      try {
+        const report = await syncWorkspace(db, operation => {
+          pending.push(operation as Operation<unknown>);
+        });
+        await flush();
+        return report;
+      } catch (error) {
+        await flush();
+        throw error;
+      }
     },
     resolveConflict: async (table: string, rowId: string, useLocal: boolean) => {
       await flush();

@@ -46,4 +46,25 @@ describe('analytics metric definitions', () => {
       { code: 'network_error', count: 1 },
     ]);
   });
+
+  it('should aggregate sync health by device without user growth metrics', () => {
+    const events = [
+      event('sync_completed', 'sync-a', now - 30, { deviceId: 'device-a', rowCount: 10, conflictCount: 1 }),
+      event('sync_failed', 'sync-b', now - 20, { deviceId: 'device-a', errorCode: 'network_error' }),
+      event('sync_failed', 'sync-service', now - 15, { deviceId: 'device-a', errorCode: 'sync_push_failed' }),
+      event('sync_completed', 'sync-c', now - 10, { deviceId: 'device-b', rowCount: 20, conflictCount: 0 }),
+      event('sync_failed', 'sync-old', now - 8 * 24 * 60 * 60 * 1000, { deviceId: 'device-old', errorCode: 'sync_push_failed' }),
+    ];
+    const metrics = computeAnalyticsMetrics(events, [], [], now, undefined, 3);
+    expect(metrics.sync.successRate).toBe(2 / 3);
+    expect(metrics.sync.conflictRate).toBe(1 / 30);
+    expect(metrics.sync.pending).toBe(3);
+    expect(metrics.sync.networkFailures).toBe(1);
+    expect(metrics.sync.serviceFailures).toBe(1);
+    expect(metrics.sync.failureReasons).toEqual([{ code: 'network_error', count: 1 }, { code: 'sync_push_failed', count: 1 }]);
+    expect(metrics.sync.devices).toEqual([
+      { deviceId: 'device-b', lastActiveAt: now - 10, runs: 1, successes: 1, failures: 0, rowCount: 20, conflictCount: 0 },
+      { deviceId: 'device-a', lastActiveAt: now - 15, runs: 3, successes: 1, failures: 2, rowCount: 10, conflictCount: 1 },
+    ]);
+  });
 });

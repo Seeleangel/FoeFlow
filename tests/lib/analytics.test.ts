@@ -65,4 +65,12 @@ describe('analytics persistence and export', () => {
     expect(future.events).toEqual([]);
     expect(future.runs).toEqual([]);
   });
+
+  it('should persist only sync device ids and counters', async () => {
+    await track('sync_completed', { deviceId: 'device-a', rowCount: 12, conflictCount: 2, text: 'SECRET-BODY' });
+    const events = await getAnalyticsEvents();
+    expect(events).toHaveLength(1);
+    expect(JSON.parse(events[0].properties_json)).toEqual({ deviceId: 'device-a', rowCount: 12, conflictCount: 2 });
+    expect(events[0].properties_json).not.toContain('SECRET-BODY');
+  });
 });

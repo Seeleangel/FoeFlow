@@ -11,6 +11,7 @@ import { Key, Save, Palette, BookOpen, Info, Sparkles, Shield, Library, Mail } f
 import { loadSettings, saveSettings } from '@/lib/settingsStorage';
 import { showToast } from '@/components/ui/toaster';
 import type { AppSettings } from '@/types';
+import { track } from '@/lib/analytics';
 
 function validateSettings(settings: AppSettings): string[] {
   const errors: string[] = [];
@@ -108,10 +109,14 @@ export default function Settings({ onOpenMailbox }: { onOpenMailbox?: () => void
     if (!db.sync) return;
     setSyncBusy(true);
     try {
-      await db.sync();
+      const report = await db.sync();
+      await track('sync_completed', report).catch(console.error);
       await loadSyncStatus();
       showToast('同步完成', 'success');
-    } catch {
+    } catch (error) {
+      const status = db.syncStatus ? await db.syncStatus() : null;
+      const errorCode = error instanceof TypeError ? 'network_error' : error instanceof Error && /^sync_(push|pull)_failed$/.test(error.message) ? error.message : 'sync_failed';
+      await track('sync_failed', { deviceId: status?.deviceId ?? 'uninitialized', errorCode }).catch(console.error);
       showToast('同步失败，离线修改仍保留，稍后重试', 'error');
     } finally {
       setSyncBusy(false);
