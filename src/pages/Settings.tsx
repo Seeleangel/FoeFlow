@@ -207,6 +207,16 @@ export default function Settings({ onOpenMailbox }: { onOpenMailbox?: () => void
               placeholder="qwen-max"
             />
           </div>
+          <div className="space-y-2">
+            <Label htmlFor="pricing-json">模型单价（可选，每千 token）</Label>
+            <Input
+              id="pricing-json"
+              value={settings.pricingJson ?? ''}
+              onChange={(e) => setSettings({ ...settings, pricingJson: e.target.value })}
+              placeholder='{"inputPer1k":0.01,"outputPer1k":0.02}'
+            />
+            <p className="text-xs text-stone-400">留空则仅显示 token，不估算金额。</p>
+          </div>
         </div>
       </div>
 

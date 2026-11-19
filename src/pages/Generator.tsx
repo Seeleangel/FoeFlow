@@ -31,6 +31,7 @@ import { analyzeArticleStyles } from '@/lib/articleStyleAnalyzer';
 import { saveDraft, saveConfirmedEditorialDraft } from '@/lib/draftStorage';
 import { AUTO_SAVE_DEBOUNCE_MS } from '@/lib/constants';
 import { track, contentHash } from '@/lib/analytics';
+import { deleteBusinessSession } from '@/lib/analyticsRetention';
 import { showToast } from '@/components/ui/toaster';
 import ChatPanel from '@/components/generator/ChatPanel';
 import PreviewPanel from '@/components/generator/PreviewPanel';
@@ -318,6 +319,7 @@ export default function Generator() {
     e.stopPropagation();
     if (confirmationInFlight.current) return;
     await deleteGeneratorSession(id);
+    await deleteBusinessSession(id);
     const updatedSessions = await getAllGeneratorSessions();
     setSessions(updatedSessions.map((s) => ({ id: s.id, title: s.title, updatedAt: s.updatedAt })));
     if (sessionRef.current === id) {

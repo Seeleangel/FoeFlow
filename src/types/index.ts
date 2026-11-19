@@ -37,6 +37,7 @@ export interface AuditUsage {
 
 export interface AuditFeedback {
   status: 'accepted' | 'rejected';
+  reasonCode?: 'false_positive' | 'not_applicable' | 'style_preference' | 'wrong_location' | 'other';
   reason?: string;
 }
 
@@ -99,6 +100,7 @@ export interface AppSettings {
   imapEmail?: string;
   imapAuthCode?: string;
   imapPollInterval?: number;
+  pricingJson?: string;
 }
 
 export interface EmailMessage {

@@ -24,6 +24,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   imapEmail: '',
   imapAuthCode: '',
   imapPollInterval: 5,
+  pricingJson: '',
 };
 
 export async function loadSettings(): Promise<AppSettings> {
@@ -59,6 +60,7 @@ export async function loadSettings(): Promise<AppSettings> {
     imapEmail: map.get('imapEmail') ?? DEFAULT_SETTINGS.imapEmail,
     imapAuthCode: map.get('imapAuthCode') ?? DEFAULT_SETTINGS.imapAuthCode,
     imapPollInterval: Number.isNaN(imapPollInterval) ? DEFAULT_SETTINGS.imapPollInterval : imapPollInterval,
+    pricingJson: map.get('pricingJson') ?? '',
   };
 }
 
@@ -74,6 +76,7 @@ export async function saveSettings(settings: AppSettings): Promise<void> {
     ['imapEmail', settings.imapEmail ?? ''],
     ['imapAuthCode', settings.imapAuthCode ?? ''],
     ['imapPollInterval', String(settings.imapPollInterval ?? 5)],
+    ['pricingJson', settings.pricingJson ?? ''],
   ];
   for (const [key, value] of entries) {
     await db.execute(

@@ -1,10 +1,11 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { History, ChevronDown, ChevronUp, Trash2, CheckCircle } from 'lucide-react';
 import type { AuditRecord } from '@/types';
 import { getSeverityColor, getSeverityLabel } from '@/lib/severity';
 import { aggregateAuditFeedback, auditIssueId } from '@/lib/auditFeedback';
+import { getGoldenCandidateIds, setGoldenCandidate } from '@/lib/analyticsRetention';
 
 interface AuditsTabProps {
   audits: AuditRecord[];
@@ -39,6 +40,8 @@ export default function AuditsTab({
   onDelete,
 }: AuditsTabProps) {
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
+  const [candidateIds, setCandidateIds] = useState<string[]>([]);
+  useEffect(() => { getGoldenCandidateIds().then(setCandidateIds).catch(console.error); }, []);
   const feedbackStats = aggregateAuditFeedback(audits);
 
   return (
@@ -121,6 +124,19 @@ export default function AuditsTab({
                     ) : (
                       <ChevronDown className="w-4 h-4 text-stone-400" />
                     )}
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={async (event) => {
+                        event.stopPropagation();
+                        const included = !candidateIds.includes(audit.id);
+                        await setGoldenCandidate(audit.id, included);
+                        setCandidateIds(current => included ? [...current, audit.id] : current.filter(id => id !== audit.id));
+                      }}
+                      className="text-xs"
+                    >
+                      {candidateIds.includes(audit.id) ? '已加入评估集' : '加入评估集'}
+                    </Button>
                     <Button
                       variant="ghost"
                       size="sm"

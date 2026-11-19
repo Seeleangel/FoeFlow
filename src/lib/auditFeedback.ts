@@ -47,9 +47,10 @@ export function updateIssueFeedback(
   issueId: string,
   status?: 'accepted' | 'rejected',
   reason?: string,
+  reasonCode?: AuditRecord['feedback'][string]['reasonCode'],
 ): AuditRecord['feedback'] {
   const next = { ...feedback };
-  if (status) next[issueId] = { status, ...(status === 'rejected' && reason?.trim() ? { reason } : {}) };
+  if (status) next[issueId] = { status, ...(status === 'rejected' && (reasonCode ?? feedback[issueId]?.reasonCode) ? { reasonCode: reasonCode ?? feedback[issueId]?.reasonCode } : {}), ...(status === 'rejected' && reason?.trim() ? { reason } : {}) };
   else delete next[issueId];
   return next;
 }
@@ -61,10 +62,11 @@ export interface AuditFeedbackStats {
   acceptanceRate: number;
   rejectionRate: number;
   reasons: string[];
+  reasonCodes?: Record<string, number>;
 }
 
 export function aggregateAuditFeedback(records: AuditRecord[]): AuditFeedbackStats[] {
-  const grouped = new Map<string, { ruleId: string | null; accepted: number; rejected: number; reasons: string[] }>();
+  const grouped = new Map<string, { ruleId: string | null; accepted: number; rejected: number; reasons: string[]; reasonCodes: Record<string, number> }>();
   for (const record of records) {
     const issues = new Map(withAuditIssueIds(record.resultJson.issues).map(issue => [issue.issueId!, issue]));
     for (const [issueId, feedback] of Object.entries(record.feedback)) {
@@ -72,17 +74,19 @@ export function aggregateAuditFeedback(records: AuditRecord[]): AuditFeedbackSta
       if (!issue) continue;
       const ruleId = issue.ruleId ?? null;
       const key = ruleId ?? 'unassigned';
-      const group = grouped.get(key) ?? { ruleId, accepted: 0, rejected: 0, reasons: [] };
+      const group = grouped.get(key) ?? { ruleId, accepted: 0, rejected: 0, reasons: [], reasonCodes: {} };
       if (feedback.status === 'accepted') group.accepted++;
       else {
         group.rejected++;
         if (feedback.reason?.trim()) group.reasons.push(feedback.reason);
+        if (feedback.reasonCode) group.reasonCodes[feedback.reasonCode] = (group.reasonCodes[feedback.reasonCode] ?? 0) + 1;
       }
       grouped.set(key, group);
     }
   }
   return [...grouped.values()].map(group => {
     const total = group.accepted + group.rejected;
-    return { ...group, acceptanceRate: group.accepted / total, rejectionRate: group.rejected / total };
+    const { reasonCodes, ...rest } = group;
+    return { ...rest, acceptanceRate: group.accepted / total, rejectionRate: group.rejected / total, ...(Object.keys(reasonCodes).length ? { reasonCodes } : {}) };
   }).sort((a, b) => Number(a.ruleId === null) - Number(b.ruleId === null) || String(a.ruleId).localeCompare(String(b.ruleId)));
 }

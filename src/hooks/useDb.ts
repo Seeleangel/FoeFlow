@@ -96,6 +96,11 @@ export async function initDb(): Promise<void> {
         rework_round INTEGER,
         report_json TEXT
       )`,
+      `CREATE TABLE IF NOT EXISTS golden_candidates (
+        audit_id TEXT PRIMARY KEY,
+        session_id TEXT,
+        added_at INTEGER
+      )`,
       `CREATE TABLE IF NOT EXISTS generated_drafts (
         id TEXT PRIMARY KEY,
         template_id TEXT,
@@ -131,6 +136,8 @@ export async function initDb(): Promise<void> {
     if (!auditColumnNames.has('session_id')) await db.execute('ALTER TABLE audit_records ADD COLUMN session_id TEXT');
     if (!auditColumnNames.has('input_hash')) await db.execute('ALTER TABLE audit_records ADD COLUMN input_hash TEXT');
     if (!auditColumnNames.has('prompt_hash')) await db.execute('ALTER TABLE audit_records ADD COLUMN prompt_hash TEXT');
+    const goldenColumns = await db.select<{ name: string }[]>('PRAGMA table_info(golden_candidates)');
+    if (!goldenColumns.some(column => column.name === 'session_id')) await db.execute('ALTER TABLE golden_candidates ADD COLUMN session_id TEXT');
     console.log('[DB] Migrations complete, seeding templates...');
     await seedBuiltinTemplates();
     console.log('[DB] Initialization complete!');

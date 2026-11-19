@@ -313,7 +313,7 @@ export default function AuditStation() {
     });
   };
   const handleFeedback = (issueId: string, status?: 'accepted' | 'rejected') => {
-    const next = updateIssueFeedback(feedback, issueId, status);
+    const next = updateIssueFeedback(feedback, issueId, status, undefined, status === 'rejected' ? 'other' : undefined);
     setFeedback(next);
     persistFeedback(next);
   };
@@ -323,6 +323,12 @@ export default function AuditStation() {
     setFeedback(next);
     if (feedbackSaveTimer.current) clearTimeout(feedbackSaveTimer.current);
     feedbackSaveTimer.current = setTimeout(() => persistFeedback(next), 400);
+  };
+
+  const handleFeedbackReasonCode = (issueId: string, reasonCode: 'false_positive' | 'not_applicable' | 'style_preference' | 'wrong_location' | 'other' | '') => {
+    const next = updateIssueFeedback(feedback, issueId, 'rejected', feedback[issueId]?.reason, reasonCode || undefined);
+    setFeedback(next);
+    persistFeedback(next);
   };
 
   // Cleanup preview URLs on unmount
@@ -676,6 +682,20 @@ export default function AuditStation() {
                       )}
                     </div>
                     {issueFeedback(issue)?.status === 'rejected' && (
+                      <div className="space-y-2">
+                        <select
+                          aria-label="驳回理由码"
+                          value={issueFeedback(issue)?.reasonCode ?? ''}
+                          onChange={(event) => handleFeedbackReasonCode(auditIssueId(issue), event.target.value as 'false_positive' | 'not_applicable' | 'style_preference' | 'wrong_location' | 'other' | '')}
+                          className="rounded border border-stone-200 px-2 py-1 text-xs text-stone-600"
+                        >
+                          <option value="">未分类</option>
+                          <option value="false_positive">误报</option>
+                          <option value="not_applicable">不适用</option>
+                          <option value="style_preference">风格偏好</option>
+                          <option value="wrong_location">定位错误</option>
+                          <option value="other">其他</option>
+                        </select>
                       <input
                         value={issueFeedback(issue)?.reason ?? ''}
                         onChange={(event) => handleFeedbackReason(auditIssueId(issue), event.target.value)}
@@ -683,6 +703,7 @@ export default function AuditStation() {
                         placeholder="驳回理由（可选）"
                         className="w-full rounded border border-stone-200 px-2 py-1 text-xs text-stone-600 outline-none focus:border-red-300"
                       />
+                      </div>
                     )}
                   </div>
                 </div>

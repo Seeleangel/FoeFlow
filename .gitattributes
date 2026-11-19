@@ -1,1 +1,5 @@
 src/lib/__tests__/fixtures/*.json text eol=lf
+# Evaluation inputs are hashed bytewise; keep them identical across checkouts.
+scripts/audit-eval/golden/*.json text eol=lf
+scripts/editorial-eval/fixtures/*.json text eol=lf
+scripts/editorial-eval/fixtures/*.jsonl text eol=lf

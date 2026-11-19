@@ -40,6 +40,6 @@ describe('AuditStation feedback persistence', () => {
     expect(storage.updateAuditFeedback).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
     expect(storage.updateAuditFeedback).toHaveBeenCalledTimes(1);
-    expect(Object.values(storage.updateAuditFeedback.mock.calls[0][1])[0]).toEqual({ status: 'rejected', reason: '语境误判' });
+    expect(Object.values(storage.updateAuditFeedback.mock.calls[0][1])[0]).toEqual({ status: 'rejected', reason: '语境误判', reasonCode: 'other' });
   });
 });
