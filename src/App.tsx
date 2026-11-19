@@ -56,6 +56,7 @@ function Workspace({ account }: { account?: WebAccount }) {
 
   useEffect(() => {
     initDb()
+      .then(() => import('@/lib/browserDb').then(({ scrubLocalApiKeys }) => scrubLocalApiKeys()))
       .then(() => {
         void track('app_opened', { appVersion: APP_VERSION }).catch(console.error);
         void track('page_viewed', { page }).catch(console.error);

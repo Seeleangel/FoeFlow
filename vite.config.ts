@@ -21,7 +21,10 @@ const schoolModelProxy = Object.fromEntries(
 // https://vite.dev/config/
 export default defineConfig(({ mode }) => {
   const mailTarget = process.env.FOEFLOW_MAIL_DEV_TARGET
-  const webProxy = { ...schoolModelProxy, ...(mailTarget ? { '/foeflow/mail/': { target: mailTarget, timeout: 25_000, proxyTimeout: 25_000 } } : {}) }
+  const webProxy = { ...schoolModelProxy, ...(mailTarget ? {
+    '/foeflow/mail/': { target: mailTarget, timeout: 25_000, proxyTimeout: 25_000 },
+    '/foeflow/model/': { target: mailTarget, timeout: 120_000, proxyTimeout: 120_000 },
+  } : {}) }
   return {
     plugins: [react()],
     base: mode === 'web' ? '/foeflow/' : '/',

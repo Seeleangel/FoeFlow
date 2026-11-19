@@ -60,10 +60,13 @@ test('registration, account-scoped mailbox, encrypted storage, and logout', asyn
   assert.doesNotMatch(connectedText, /fixture-mail-code/);
   assert.deepEqual(calls, [config]);
   const rows = db.prepare('SELECT * FROM accounts ORDER BY id').all();
+  const mailboxRows = db.prepare('SELECT * FROM mailboxes ORDER BY account_id').all();
+  assert.equal(rows[0].mailbox, null);
   assert.equal(rows[1].mailbox, null);
-  assert.doesNotMatch(JSON.stringify(rows[0]), /alice@163\.com|fixture-password-only|fixture-mail-code/);
-  assert.deepEqual(openMailbox(key, rows[0].id, rows[0].mailbox), config);
-  assert.throws(() => openMailbox(key, rows[1].id, rows[0].mailbox));
+  assert.equal(mailboxRows.length, 1);
+  assert.equal(mailboxRows[0].email, 'alice@163.com');
+  assert.deepEqual(openMailbox(key, rows[0].id, mailboxRows[0].sealed_config), config);
+  assert.throws(() => openMailbox(key, rows[1].id, mailboxRows[0].sealed_config));
 
   const bobSession = await request('session', { method: 'GET', cookie: bob });
   assert.equal(bobSession.headers.get('cache-control'), 'no-store');

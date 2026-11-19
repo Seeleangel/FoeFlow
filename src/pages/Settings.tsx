@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Skeleton } from '@/components/ui/skeleton';
-import { Key, Save, Palette, BookOpen, Info, Sparkles, Shield, Library, Mail, ExternalLink, ChevronDown, ChevronRight } from 'lucide-react';
+import { Key, Save, Palette, BookOpen, Info, Sparkles, Shield, Library, Mail } from 'lucide-react';
 import { loadSettings, saveSettings } from '@/lib/settingsStorage';
 import { showToast } from '@/components/ui/toaster';
 import type { AppSettings } from '@/types';
@@ -51,56 +51,21 @@ function validateSettings(settings: AppSettings): string[] {
   return errors;
 }
 
-function ApiKeyGuide() {
-  const [open, setOpen] = useState(false);
-
-  return (
-    <div className="text-xs text-stone-500">
-      <button
-        type="button"
-        onClick={() => setOpen(!open)}
-        className="flex items-center gap-1 text-stone-500 hover:text-stone-700 transition-colors"
-      >
-        {open ? <ChevronDown className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
-        如何获取 API Key？
-      </button>
-      {open && (
-        <div className="mt-2 ml-4 space-y-2 p-3 bg-stone-50 border border-stone-100 rounded-md leading-relaxed">
-          <ol className="list-decimal list-inside space-y-1.5">
-            <li>
-              访问校内大模型平台{' '}
-              <a
-                href="https://chat.ecnu.edu.cn"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="text-blue-600 hover:text-blue-800 underline inline-flex items-center gap-0.5"
-              >
-                chat.ecnu.edu.cn <ExternalLink className="w-3 h-3" />
-              </a>
-            </li>
-            <li>登录后，点击左下角头像旁的齿轮，选择「我的令牌」</li>
-            <li>创建新的 API Key 并复制</li>
-            <li>将复制的 Key 粘贴到上方输入框中，不要忘了点击此页面最下方的「保存设置」</li>
-          </ol>
-          <p className="text-stone-400 mt-2">
-            API Key 仅在本地存储，不会上传到任何第三方服务器。
-          </p>
-        </div>
-      )}
-    </div>
-  );
-}
-
 export default function Settings({ onOpenMailbox }: { onOpenMailbox?: () => void }) {
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [loading, setLoading] = useState(true);
   const [saved, setSaved] = useState(false);
   const [testing, setTesting] = useState(false);
-  const [legacyAvailable, setLegacyAvailable] = useState(false);
+  const [importSources, setImportSources] = useState<{ key: string; label: string }[]>([]);
+  const [importSource, setImportSource] = useState('');
   const [importing, setImporting] = useState(false);
 
   useEffect(() => {
-    if (isWebApp) import('@/lib/browserDb').then(({ hasLegacyWorkspace }) => hasLegacyWorkspace()).then(setLegacyAvailable).catch(() => {});
+    const workspace = currentWebWorkspace();
+    if (workspace) import('@/lib/browserDb').then(({ listImportableWorkspaces }) => listImportableWorkspaces(workspace)).then(sources => {
+      setImportSources(sources);
+      if (sources[0]) setImportSource(sources[0].key);
+    }).catch(() => {});
   }, []);
 
   async function importLegacy() {
@@ -109,11 +74,11 @@ export default function Settings({ onOpenMailbox }: { onOpenMailbox?: () => void
     setImporting(true);
     try {
       const { importLegacyWorkspace } = await import('@/lib/browserDb');
-      await importLegacyWorkspace(workspace);
+      await importLegacyWorkspace(workspace, importSource);
       await initDb();
       const updated = await loadSettings();
       setSettings(updated);
-      setLegacyAvailable(false);
+      setImportSources([]);
       showToast('已导入旧版工作区。模型密钥需重新填写。', 'success');
     } catch (error) {
       showToast(error instanceof Error ? error.message : '无法导入旧版工作区', 'error');
@@ -178,26 +143,7 @@ export default function Settings({ onOpenMailbox }: { onOpenMailbox?: () => void
           </div>
         </div>
         <div className="space-y-4 p-6 bg-white border border-stone-200 rounded-lg">
-          <div className="space-y-2">
-            <Label htmlFor="api-url">API 地址</Label>
-            <Input
-              id="api-url"
-              value={settings.apiUrl}
-              onChange={(e) => setSettings({ ...settings, apiUrl: e.target.value })}
-              placeholder="https://api.school.edu/v1/chat/completions"
-            />
-          </div>
-          <div className="space-y-2">
-            <Label htmlFor="api-key">API Key</Label>
-            <Input
-              id="api-key"
-              type="password"
-              value={settings.apiKey}
-              onChange={(e) => setSettings({ ...settings, apiKey: e.target.value })}
-              placeholder="sk-..."
-            />
-            {isWebApp ? <p className="text-xs leading-relaxed text-stone-500">密钥保存在此浏览器。校内接口经 FoeFlow 转发，其他接口由浏览器直接连接。</p> : <ApiKeyGuide />}
-          </div>
+          <p className="text-xs leading-relaxed text-stone-500">模型请求由 FoeFlow 后端固定转发，浏览器不保存 API Key。</p>
           <div className="space-y-2">
             <Label htmlFor="model-name">模型名称</Label>
             <Input
@@ -222,13 +168,13 @@ export default function Settings({ onOpenMailbox }: { onOpenMailbox?: () => void
 
       {isWebApp && (
         <div className="mb-8 flex flex-wrap items-center gap-3">
-          <Button type="button" variant="outline" disabled={testing || !settings.apiUrl || !settings.apiKey} onClick={async () => {
+          <Button type="button" variant="outline" disabled={testing || !settings.modelName} onClick={async () => {
             const errors = validateSettings(settings);
             if (errors.length) { errors.forEach((error) => showToast(error, 'error')); return; }
             setTesting(true);
             try {
               await callSchoolLLM([{ role: 'user', content: '请只回复 OK' }], 0, 16, undefined, {
-                ...settings, apiUrl: settings.apiUrl.trim(), apiKey: settings.apiKey.trim(), modelName: settings.modelName.trim(),
+                ...settings, modelName: settings.modelName.trim(),
               });
               showToast('模型连接成功', 'success');
             } catch (error) {
@@ -241,10 +187,13 @@ export default function Settings({ onOpenMailbox }: { onOpenMailbox?: () => void
         </div>
       )}
 
-      {legacyAvailable && <section className="mb-8 rounded-lg border border-stone-200 bg-white p-5">
-        <h2 className="text-base font-semibold text-stone-900">旧版工作区</h2>
-        <p className="mt-2 text-sm text-stone-600">此浏览器有升级前的资料。确认资料属于你后，可将其导入当前空工作区；模型密钥需重新填写。</p>
-        <Button className="mt-3" type="button" variant="outline" disabled={importing} onClick={importLegacy}>导入旧版资料</Button>
+      {importSources.length > 0 && <section className="mb-8 rounded-lg border border-stone-200 bg-white p-5">
+        <h2 className="text-base font-semibold text-stone-900">导入本地旧数据</h2>
+        <p className="mt-2 text-sm text-stone-600">合并未登录快照或其它本地工作区；相同内容跳过，正文冲突另存副本，设置保留当前值，原快照不删除。</p>
+        <select aria-label="导入来源" value={importSource} onChange={event => setImportSource(event.target.value)} className="mt-3 rounded border border-stone-200 px-2 py-1 text-sm">
+          {importSources.map(source => <option key={source.key} value={source.key}>{source.label}</option>)}
+        </select>
+        <Button className="mt-3 ml-2" type="button" variant="outline" disabled={importing} onClick={importLegacy}>导入旧版资料</Button>
       </section>}
 
       {/* 邮箱配置 */}

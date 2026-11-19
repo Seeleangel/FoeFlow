@@ -7,6 +7,7 @@ import { digest, hashPassword, openMailbox, openStore, passwordMatches, sealMail
 import { downloadAttachment163, fetchInbox163, MailboxError, openMessage163 } from './imap.mjs';
 
 const PREFIX = '/foeflow/mail/';
+const MODEL_PREFIX = '/foeflow/model/';
 const COOKIE = 'foeflow_session';
 const LEGACY_COOKIE = 'foeflow_mail_session';
 
@@ -18,14 +19,14 @@ class HttpError extends Error {
 }
 const fail = (status, code) => { throw new HttpError(status, code); };
 
-async function jsonBody(req) {
+async function jsonBody(req, maxBytes = 8192) {
   if (req.headers['content-type']?.split(';')[0].trim() !== 'application/json') fail(415, 'json_required');
-  if (Number(req.headers['content-length']) > 8192) fail(413, 'too_large');
+  if (Number(req.headers['content-length']) > maxBytes) fail(413, 'too_large');
   let size = 0;
   const parts = [];
   for await (const part of req) {
     size += part.length;
-    if (size > 8192) fail(413, 'too_large');
+    if (size > maxBytes) fail(413, 'too_large');
     parts.push(part);
   }
   let body;
@@ -34,7 +35,7 @@ async function jsonBody(req) {
   return body;
 }
 
-export function createMailServer({ dbPath, key, origin, fetchMail = fetchInbox163, openMail = openMessage163, fetchAttachment = downloadAttachment163 }) {
+export function createMailServer({ dbPath, key, origin, fetchMail = fetchInbox163, openMail = openMessage163, fetchAttachment = downloadAttachment163, modelApiKey = process.env.ECNU_API_KEY, modelFetch = fetch }) {
   if (!Buffer.isBuffer(key) || key.length !== 32) throw new Error('A 32-byte mailbox encryption key is required');
   const site = new URL(origin);
   if (site.origin !== origin || (site.protocol !== 'https:' && !(site.protocol === 'http:' && site.hostname === '127.0.0.1'))) {
@@ -91,6 +92,21 @@ export function createMailServer({ dbPath, key, origin, fetchMail = fetchInbox16
     sessionCookie(res, token, SESSION_SECONDS);
   }
 
+  function mailboxConfig(account) {
+    const row = db.prepare('SELECT * FROM mailboxes WHERE account_id=?').get(account.id);
+    if (!row) return null;
+    const config = openMailbox(key, account.id, row.sealed_config);
+    if (row.email !== config.email) db.prepare('UPDATE mailboxes SET email=?, updated_at=? WHERE account_id=?').run(config.email, Date.now(), account.id);
+    return { config, sealed: row.sealed_config };
+  }
+
+  function saveMailbox(account, sealed) {
+    const config = openMailbox(key, account.id, sealed);
+    db.prepare(`INSERT INTO mailboxes (account_id,email,sealed_config,updated_at) VALUES (?,?,?,?)
+      ON CONFLICT(account_id) DO UPDATE SET email=excluded.email,sealed_config=excluded.sealed_config,updated_at=excluded.updated_at`)
+      .run(account.id, config.email, sealed, Date.now());
+  }
+
   async function runMailbox(account, kind, operation) {
     if (mailboxInFlight.has(account.id)) fail(409, 'mailbox_busy');
     if (mailboxInFlight.size >= 8 || (kind === 'attachment' && attachmentsInFlight >= 2)) fail(429, 'slow_down');
@@ -129,7 +145,7 @@ export function createMailServer({ dbPath, key, origin, fetchMail = fetchInbox16
     const reply = (status, body) => { res.writeHead(status); res.end(JSON.stringify(body)); };
     try {
       const path = req.url;
-      if (typeof path !== 'string' || !path.startsWith(PREFIX)) fail(404, 'not_found');
+      if (typeof path !== 'string' || (!path.startsWith(PREFIX) && !path.startsWith(MODEL_PREFIX))) fail(404, 'not_found');
       if (!['GET', 'POST', 'DELETE'].includes(req.method)) fail(405, 'method_not_allowed');
       if (req.method !== 'GET' && req.headers.origin !== origin) fail(403, 'origin_denied');
       const action = path.slice(PREFIX.length);
@@ -149,13 +165,13 @@ export function createMailServer({ dbPath, key, origin, fetchMail = fetchInbox16
         return reply(200, {
           username: account?.username ?? null,
           workspaceId: account?.workspace_id ?? null,
-          email: account ? openMailbox(key, account.id, account.mailbox)?.email ?? null : null,
+          email: account ? mailboxConfig(account)?.config.email ?? null : null,
         });
       }
 
       if (req.method === 'POST' && (action === 'login' || action === 'register')) {
         takeRate('auth:all', 48, 60_000);
-        const ip = req.headers['x-foeflow-client'] || req.socket.remoteAddress || 'local';
+        const ip = req.socket.remoteAddress || 'local';
         takeRate('auth:ip:' + ip, 10, 60_000);
         const body = await jsonBody(req);
         const username = typeof body.username === 'string' ? body.username.trim().toLowerCase() : '';
@@ -197,7 +213,7 @@ export function createMailServer({ dbPath, key, origin, fetchMail = fetchInbox16
 
       if (action === 'mailbox' && req.method === 'DELETE') {
         if (mailboxInFlight.has(account.id)) fail(409, 'mailbox_busy');
-        db.prepare('UPDATE accounts SET mailbox=NULL WHERE id=?').run(account.id);
+        db.prepare('DELETE FROM mailboxes WHERE account_id=?').run(account.id);
         return reply(200, { ok: true });
       }
 
@@ -211,7 +227,7 @@ export function createMailServer({ dbPath, key, origin, fetchMail = fetchInbox16
         const inbox = await readMailbox(account, config, body.view === 'all' ? 1 : null, true);
         if (!session(req)) fail(401, 'sign_in_required');
         const sealed = sealMailbox(key, account.id, config);
-        db.prepare('UPDATE accounts SET mailbox=? WHERE id=?').run(sealed, account.id);
+        saveMailbox(account, sealed);
         return reply(200, { email, inbox: { ...inbox, mailboxVersion: digest(sealed) } });
       }
 
@@ -222,18 +238,19 @@ export function createMailServer({ dbPath, key, origin, fetchMail = fetchInbox16
           if (!Number.isSafeInteger(body.page) || body.page < 1) fail(400, 'invalid_page');
           page = body.page;
         }
-        const config = openMailbox(key, account.id, account.mailbox);
-        if (!config) fail(409, 'mailbox_required');
-        const inbox = await readMailbox(account, config, page);
+        const mailbox = mailboxConfig(account);
+        if (!mailbox) fail(409, 'mailbox_required');
+        const inbox = await readMailbox(account, mailbox.config, page);
         if (!session(req)) fail(401, 'sign_in_required');
-        return reply(200, { email: config.email, inbox: { ...inbox, mailboxVersion: digest(account.mailbox) } });
+        return reply(200, { email: mailbox.config.email, inbox: { ...inbox, mailboxVersion: digest(mailbox.sealed) } });
       }
       if ((action === 'message' || action === 'attachment') && req.method === 'POST') {
-        const config = openMailbox(key, account.id, account.mailbox);
-        if (!config) fail(409, 'mailbox_required');
+        const mailbox = mailboxConfig(account);
+        if (!mailbox) fail(409, 'mailbox_required');
+        const config = mailbox.config;
         const body = await jsonBody(req);
-        const reference = messageReference(body, account.mailbox);
-        const authorized = () => !res.destroyed && session(req)?.mailbox === account.mailbox;
+        const reference = messageReference(body, mailbox.sealed);
+        const authorized = () => !res.destroyed && mailboxConfig(account)?.sealed === mailbox.sealed;
         if (action === 'message') {
           const message = await runMailbox(account, 'read', () => openMail(config, reference, authorized));
           if (!authorized()) fail(401, 'sign_in_required');
@@ -253,6 +270,25 @@ export function createMailServer({ dbPath, key, origin, fetchMail = fetchInbox16
           await finished(res, { cleanup: true }).catch(() => { /* Interrupted downloads do not leave data on disk. */ });
         });
         return;
+      }
+      if (path.startsWith(MODEL_PREFIX)) {
+        if (req.method !== 'POST') fail(405, 'method_not_allowed');
+        const action = path.slice(MODEL_PREFIX.length);
+        if (!['chat/completions', 'images/generations'].includes(action)) fail(404, 'not_found');
+        if (!modelApiKey) fail(503, 'model_not_configured');
+        const ip = req.socket.remoteAddress || 'local';
+        takeRate('model:account:' + account.id, 20, 60_000);
+        takeRate('model:ip:' + ip, 60, 60_000);
+        const body = await jsonBody(req, 20 * 1024 * 1024);
+        const upstream = await modelFetch('https://chat.ecnu.edu.cn/open/api/v1/' + action, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${modelApiKey}` },
+          body: JSON.stringify(body),
+        });
+        if (upstream.status < 200 || upstream.status >= 300) return reply(upstream.status, { error: 'model_upstream_error' });
+        const text = await upstream.text();
+        res.writeHead(upstream.status);
+        return res.end(text);
       }
       fail(404, 'not_found');
     } catch (err) {

@@ -14,7 +14,7 @@ npm run preview:web -- --host 127.0.0.1
 2. 在现有 HTTPS server 中包含 [静态与代理路由](../deploy/foeflow-web.nginx.conf)，把 [模型代理片段](../deploy/foeflow-model-proxy.nginx.conf) 安装到其指定位置。确认服务器将 `.wasm` 作为 `application/wasm` 提供。
 3. 运行 `nginx -t` 后重载。旧发布目录及旧配置留作回退。现有 `/api/v1/` 和 `/admin` 仍由桌面许可证服务负责。
 
-网页以 SQLite WASM 和 IndexedDB 保存本机数据。部署的内容安全策略允许本地脚本编译 WASM。模型代理使用本机 systemd-resolved（127.0.0.53）查询 IPv4 地址；其他主机需换成可信且可达的 DNS 解析器。模型地址固定为校内接口时，网页只将聊天和图片生成请求转发给 `chat.ecnu.edu.cn`，带调用者填写的 Bearer 密钥，不注入服务器密钥，不记录转发请求。其他模型从浏览器直接连接，须使用 HTTPS 并允许站点来源的 CORS 请求。模型凭据与草稿留在浏览器，清除该站点数据会移除它们。
+网页以 SQLite WASM 和 IndexedDB 保存本机数据。部署的内容安全策略允许本地脚本编译 WASM。模型请求统一进入 Node 后端的 `/foeflow/model/chat/completions` 与 `/foeflow/model/images/generations`，经现有 httpOnly 会话和 Origin 校验后转发到固定校内上游；后端限制 body 大小及账号/IP 频率，浏览器不能指定上游 URL。`ECNU_API_KEY` 只由服务端环境变量注入，不进入浏览器存储或请求头。离线 `scripts/audit-eval/` 仍保留独立直连与环境变量 key，用于本地评估。
 
 ## 验证
 
@@ -31,7 +31,11 @@ python3 tests/web/smoke.py
 
 安装 Node.js 24，运行 `npm ci --prefix mail-server --omit=dev --ignore-scripts`。将 `mail-server/` 发布到独立服务目录，使用 [systemd 模板](../deploy/foeflow-mail.service) 和 [Nginx 路由模板](../deploy/foeflow-mail.nginx.conf)。后端仅监听回环地址，需能通过 TLS 访问 `imap.163.com:993`。使用独立服务用户与私有状态目录。
 
-服务配置 `/etc/foeflow-mail/server.env` 包含 `FOEFLOW_MAIL_DB`（私有 SQLite 路径）、`FOEFLOW_MAIL_ORIGIN`（实际 HTTPS 来源，不带路径）和 `FOEFLOW_MAIL_PORT`（检测出的空闲端口）。生成独立的 32 字节十六进制密钥，保存为 root 私有的 `/etc/foeflow-mail/key`，由 systemd 传入。密钥不能在重部署时重新生成；私有备份数据库及密钥，分别限制访问。邮件授权以 AES-256-GCM 加密保存，登录密码仅保存 scrypt 派生值。服务器不持久保存邮件头、正文或附件。打开正文使用 IMAP BODY.PEEK，取得正文后才为当前邮件添加已读标记；同步列表和下载附件不会写入邮件状态。正文中的活动内容、样式和远程图片不会加载。附件以下载方式返回，单个文件限制为 20 MB。
+邮箱配置与账号分离：`accounts` 只保存账号和工作区，163 授权配置加密存放于 `mailboxes`，旧 `accounts.mailbox` 启动事务迁移后清空并仅留回滚版本。未连接邮箱也能使用审稿、写作和导出；邮箱页仅承担邮件连接与阅读。`mail_events` 仅为后续邮件触发任务预留唯一事件结构。
+
+服务配置 `/etc/foeflow-mail/server.env` 包含 `FOEFLOW_MAIL_DB`（私有 SQLite 路径）、`FOEFLOW_MAIL_ORIGIN`（实际 HTTPS 来源，不带路径）、`FOEFLOW_MAIL_PORT`（空闲端口）及 `ECNU_API_KEY`（模型上游密钥）。邮箱加密密钥沿用既有私有文件，重部署不得重新生成覆盖；数据库与密钥分别备份并限制访问。
+
+本地开发在仓库根目录执行 `npm run dev:full`，会同时启动 mail-server 与 Vite，并默认配置 `FOEFLOW_MAIL_DEV_TARGET`、本地数据库和 `~/.foeflow/mail-key`。需要真实模型时另设 `ECNU_API_KEY`；mock 评估无需该变量。
 
 网页入口统一登录，用户名和密码自助注册，不使用邀请码。原邮件账号与邮箱配置可继续使用。网页登录会话保护邮件接口及固定校内模型转发，代理需启用 Nginx 的 `auth_request`。邮件按 30 封分页读取收件箱，已读样式以 163 的实际状态为准。
 

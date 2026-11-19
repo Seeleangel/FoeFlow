@@ -162,14 +162,97 @@ export async function hasLegacyWorkspace(): Promise<boolean> {
   }
 }
 
-export async function importLegacyWorkspace(workspace: string): Promise<void> {
+function copyId(row: Record<string, SqlValue>): string {
+  const source = JSON.stringify(row);
+  let hash = 2166136261;
+  for (let index = 0; index < source.length; index++) hash = Math.imul(hash ^ source.charCodeAt(index), 16777619);
+  return 'import-' + (hash >>> 0).toString(16);
+}
+
+export function mergeWorkspaceDatabases(to: Database, from: Database): void {
+  from.run("DELETE FROM settings WHERE key = 'apiKey'");
+  const tables = from.exec("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")[0]?.values ?? [];
+  for (const [name] of tables) {
+    const table = String(name);
+    if (['settings', 'imap_emails', 'golden_candidates'].includes(table)) continue;
+    const sourceColumns = from.exec(`PRAGMA table_info("${table}")`)[0]?.values.map(row => String(row[1])) ?? [];
+    const targetColumns = to.exec(`PRAGMA table_info("${table}")`)[0]?.values.map(row => String(row[1])) ?? [];
+    const columns = sourceColumns.filter(column => targetColumns.includes(column));
+    if (!columns.length) continue;
+    const rows = from.prepare(`SELECT ${columns.map(column => `"${column}"`).join(',')} FROM "${table}"`);
+    try {
+      while (rows.step()) {
+        const row = rows.getAsObject() as Record<string, SqlValue>;
+        if (table === 'style_templates' && row.source_type === 'built-in') continue;
+        const primaryKey = ['id', 'run_id', 'event_id', 'audit_id'].find(column => targetColumns.includes(column));
+        const existing = primaryKey ? to.prepare(`SELECT ${columns.map(column => `"${column}"`).join(',')} FROM "${table}" WHERE ${primaryKey} = ?`).get([row[primaryKey]]) : undefined;
+        if (existing && JSON.stringify(existing) === JSON.stringify(row)) continue;
+        if (primaryKey) row[primaryKey] = copyId(row);
+        const placeholders = columns.map(() => '?').join(',');
+        to.run(`INSERT OR IGNORE INTO "${table}" (${columns.map(column => `"${column}"`).join(',')}) VALUES (${placeholders})`, columns.map(column => row[column]));
+      }
+    } finally {
+      rows.free();
+    }
+  }
+}
+
+export async function scrubLocalApiKeys(): Promise<void> {
+  const [SQL, storage] = await Promise.all([sqlite(), openStorage()]);
+  try {
+    const keys = await new Promise<string[]>((resolve, reject) => {
+      const tx = storage.transaction(STORE);
+      const request = tx.objectStore(STORE).getAllKeys();
+      request.onsuccess = () => resolve(request.result.map(String).filter(key => key === LEGACY_KEY || key.startsWith('sqlite:')));
+      request.onerror = () => reject(request.error);
+    });
+    for (const key of keys) {
+      const tx = storage.transaction(STORE, 'readwrite');
+      const store = tx.objectStore(STORE);
+      const snapshot = store.get(key);
+      await new Promise<void>((resolve, reject) => {
+        snapshot.onsuccess = () => {
+          try {
+            const db = new SQL.Database(snapshot.result);
+            db.run("DELETE FROM settings WHERE key = 'apiKey'");
+            store.put(db.export(), key);
+            db.close();
+            resolve();
+          } catch (error) { reject(error); }
+        };
+        snapshot.onerror = () => reject(snapshot.error);
+      });
+    }
+  } finally {
+    storage.close();
+  }
+}
+
+export async function listImportableWorkspaces(currentWorkspace: string): Promise<{ key: string; label: string }[]> {
+  const storage = await openStorage();
+  try {
+    return await new Promise((resolve, reject) => {
+      const tx = storage.transaction(STORE);
+      const request = tx.objectStore(STORE).getAllKeys();
+      request.onsuccess = () => {
+        const keys = request.result.map(String).filter(key => key === LEGACY_KEY || key.startsWith('sqlite:') && key !== `sqlite:${currentWorkspace}`);
+        resolve(keys.map(key => ({ key, label: key === LEGACY_KEY ? '未登录旧快照' : key.slice(7) })));
+      };
+      request.onerror = () => reject(request.error);
+    });
+  } finally {
+    storage.close();
+  }
+}
+
+export async function importLegacyWorkspace(workspace: string, sourceKey = LEGACY_KEY): Promise<void> {
   const [SQL, storage] = await Promise.all([sqlite(), openStorage()])
   const key = `sqlite:${workspace}`
   try {
     await new Promise<void>((resolve, reject) => {
       const tx = storage.transaction(STORE, 'readwrite')
       const store = tx.objectStore(STORE)
-      const snapshot = store.get(LEGACY_KEY)
+      const snapshot = store.get(sourceKey)
       const owner = store.get(LEGACY_OWNER)
       const current = store.get(key)
       let failure: unknown
@@ -181,21 +264,13 @@ export async function importLegacyWorkspace(workspace: string): Promise<void> {
         let from: Database | undefined
         let to: Database | undefined
         try {
-          if (!snapshot.result || owner.result) throw new Error('此浏览器没有可导入的旧版工作区。')
+          if (!snapshot.result || sourceKey === LEGACY_KEY && owner.result) throw new Error('此浏览器没有可导入的旧版工作区。')
           to = new SQL.Database(current.result)
-          const tables = to.exec("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")[0]?.values ?? []
-          const hasContent = tables.some(([name]) => {
-            const safeName = String(name).replace(/"/g, '""')
-            const filter = name === 'style_templates' ? " WHERE source_type <> 'built-in'" : ''
-            return to!.exec(`SELECT 1 FROM "${safeName}"${filter} LIMIT 1`).length > 0
-          })
-          if (hasContent) throw new Error('请先在空工作区导入旧版资料；现有资料未被覆盖。')
           from = new SQL.Database(snapshot.result)
-          if (from.exec("SELECT name FROM sqlite_master WHERE name='settings'").length) {
-            from.run("DELETE FROM settings WHERE key='apiKey' OR key LIKE 'imap%'")
-          }
-          store.put(from.export(), key)
-          store.put(workspace, LEGACY_OWNER)
+          from.run("DELETE FROM settings WHERE key = 'apiKey'")
+          mergeWorkspaceDatabases(to, from)
+          store.put(to.export(), key)
+          if (sourceKey === LEGACY_KEY) store.put(workspace, LEGACY_OWNER)
         } catch (error) {
           failure = error
           tx.abort()

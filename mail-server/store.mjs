@@ -21,6 +21,16 @@ export function openStore(path) {
       expires INTEGER NOT NULL
     ) STRICT;
     CREATE INDEX IF NOT EXISTS sessions_account ON sessions(account_id);
+    CREATE TABLE IF NOT EXISTS mailboxes (
+      account_id INTEGER PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+      email TEXT NOT NULL, sealed_config TEXT NOT NULL, updated_at INTEGER NOT NULL
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS mail_events (
+      event_id TEXT PRIMARY KEY, account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+      uid_validity TEXT NOT NULL, uid INTEGER NOT NULL, status TEXT NOT NULL, created_at INTEGER NOT NULL,
+      UNIQUE(uid_validity, uid, status)
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS mail_events_account ON mail_events(uid_validity, uid, status);
   `);
   db.exec('BEGIN IMMEDIATE');
   try {
@@ -29,6 +39,9 @@ export function openStore(path) {
     }
     db.exec(`UPDATE accounts SET workspace_id = lower(hex(randomblob(16))) WHERE workspace_id IS NULL;
       CREATE UNIQUE INDEX IF NOT EXISTS account_workspace ON accounts(workspace_id);`);
+    db.prepare(`INSERT OR IGNORE INTO mailboxes (account_id,email,sealed_config,updated_at)
+      SELECT id,'',mailbox,? FROM accounts WHERE mailbox IS NOT NULL`).run(Date.now());
+    db.exec('UPDATE accounts SET mailbox=NULL WHERE mailbox IS NOT NULL');
     db.exec('COMMIT');
   } catch (error) {
     db.exec('ROLLBACK');

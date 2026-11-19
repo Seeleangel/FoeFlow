@@ -150,7 +150,7 @@ export default function Dashboard({ onNavigate }: DashboardProps) {
           {(
             <div className="mt-6 border-y border-stone-200 py-4 text-sm leading-6 text-stone-600">
               <p>写作、审核、排版与稿件管理</p>
-              <p className="mt-1">稿件保存在此浏览器。使用 AI 前请<button type="button" className="ml-1 text-red-800 underline underline-offset-4" onClick={() => onNavigate('settings')}>配置模型</button>。</p>
+              <p className="mt-1">稿件保存在此浏览器。模型服务由后端统一提供，无需填写密钥。</p>
             </div>
           )}
         </div>

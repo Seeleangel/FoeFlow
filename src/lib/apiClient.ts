@@ -32,13 +32,6 @@ export interface ChatMessage {
 }
 
 const API_TIMEOUT_MS = 120000;
-const SCHOOL_MODEL_BASE = 'https://chat.ecnu.edu.cn/open/api/v1';
-const SCHOOL_MODEL_PATHS = ['/chat/completions', '/images/generations'];
-
-function webModelRequestUrl(endpoint: URL): string {
-  const path = SCHOOL_MODEL_PATHS.find((value) => endpoint.href === SCHOOL_MODEL_BASE + value);
-  return path ? import.meta.env.BASE_URL + '_model' + path : endpoint.href;
-}
 
 async function proxyFetch(
   url: string,
@@ -53,18 +46,15 @@ async function proxyFetch(
   try {
     let requestUrl = url;
     if (isWebApp) {
-      const endpoint = new URL(url);
-      if (endpoint.protocol !== 'https:' || endpoint.username || endpoint.password) {
-        throw new Error('请填写不含账号密码的 HTTPS 模型接口');
-      }
-      requestUrl = webModelRequestUrl(endpoint);
+      requestUrl = import.meta.env.BASE_URL + 'model/' + (url.includes('/images/generations') ? 'images/generations' : 'chat/completions');
     }
+    const headers = isWebApp ? { 'Content-Type': 'application/json' } : options.headers;
     const response = await fetch(requestUrl, {
-      ...options, signal: controller.signal,
+      ...options, signal: controller.signal, headers,
       ...(isWebApp ? {
         credentials: requestUrl.startsWith('/') ? 'same-origin' as const : 'omit' as const,
         redirect: 'error' as const,
-        headers: requestUrl.startsWith('/') ? { ...options.headers, 'X-FoeFlow-Workspace': currentWebWorkspace() ?? '' } : options.headers,
+        headers: requestUrl.startsWith('/') ? { ...headers, 'X-FoeFlow-Workspace': currentWebWorkspace() ?? '' } : headers,
       } : {}),
     });
     const body = await response.text();
@@ -90,7 +80,7 @@ export async function callSchoolLLM(
   if (signal?.aborted) throw new DOMException('任务已停止', 'AbortError');
   const settings = configuration ?? await loadSettings();
   if (signal?.aborted) throw new DOMException('任务已停止', 'AbortError');
-  if (!settings.apiUrl || !settings.apiKey) {
+  if (!isWebApp && (!settings.apiUrl || !settings.apiKey)) {
     throw new Error('API 配置不完整，请先在设置中填写');
   }
   const modelName = settings.modelName || 'default';
@@ -203,7 +193,7 @@ export async function callSchoolLLMWithImages(
   base64Images: string[]
 ): Promise<LLMResponse> {
   const settings = await loadSettings();
-  if (!settings.apiUrl || !settings.apiKey) {
+  if (!isWebApp && (!settings.apiUrl || !settings.apiKey)) {
     throw new Error('API 配置不完整，请先在设置中填写');
   }
 
@@ -277,7 +267,7 @@ export async function callImageAPI(
   options?: ImageGenerationOptions
 ): Promise<ImageGenerationResponse> {
   const settings = await loadSettings();
-  if (!settings.apiUrl || !settings.apiKey) {
+  if (!isWebApp && (!settings.apiUrl || !settings.apiKey)) {
     throw new Error('API 配置不完整，请先在设置中填写 API Key');
   }
 
@@ -322,7 +312,7 @@ export async function callSchoolLLMStream(
   onError?: (error: Error) => void
 ): Promise<void> {
   const settings = await loadSettings();
-  if (!settings.apiUrl || !settings.apiKey) {
+  if (!isWebApp && (!settings.apiUrl || !settings.apiKey)) {
     throw new Error('API 配置不完整，请先在设置中填写');
   }
 

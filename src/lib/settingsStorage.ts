@@ -48,11 +48,12 @@ export async function loadSettings(): Promise<AppSettings> {
   }
 
   const imapPollIntervalRaw = map.get('imapPollInterval');
+  await db.execute("DELETE FROM settings WHERE key = 'apiKey'");
   const imapPollInterval = imapPollIntervalRaw ? parseInt(imapPollIntervalRaw, 10) : DEFAULT_SETTINGS.imapPollInterval;
 
   return {
     apiUrl: map.get('apiUrl') ?? DEFAULT_SETTINGS.apiUrl,
-    apiKey: map.get('apiKey') ?? DEFAULT_SETTINGS.apiKey,
+    apiKey: '',
     modelName: map.get('modelName') ?? DEFAULT_SETTINGS.modelName,
     brandColor: map.get('brandColor') ?? DEFAULT_SETTINGS.brandColor,
     enabledAuditRules,
@@ -68,7 +69,6 @@ export async function saveSettings(settings: AppSettings): Promise<void> {
   const db = await getDb();
   const entries = [
     ['apiUrl', settings.apiUrl],
-    ['apiKey', settings.apiKey],
     ['modelName', settings.modelName],
     ['brandColor', settings.brandColor],
     ['enabledAuditRules', JSON.stringify(settings.enabledAuditRules)],

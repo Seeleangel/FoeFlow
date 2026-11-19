@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { loadSettings, saveSettings } from '../../src/lib/settingsStorage';
 import { initDb } from '../../src/hooks/useDb';
+import { getDb } from '../../src/hooks/useDb';
 
 describe('settingsStorage', () => {
   beforeEach(async () => {
@@ -25,5 +26,8 @@ describe('settingsStorage', () => {
     const loaded = await loadSettings();
     expect(loaded.apiUrl).toBe('https://api.school.edu/v1');
     expect(loaded.enabledAuditRules).toEqual(['typo']);
+    expect(loaded.apiKey).toBe('');
+    const db = await getDb();
+    expect((await db.select<{ key: string }[]>("SELECT key FROM settings WHERE key = 'apiKey'")).some(row => row.key === 'apiKey')).toBe(false);
   });
 });

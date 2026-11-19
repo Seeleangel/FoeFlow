@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite --mode web",
     "dev:web": "vite --mode web",
+    "dev:full": "node scripts/dev-web.mjs",
     "build:web": "tsc -b && vite build --mode web --outDir dist-web",
     "preview:web": "vite preview --mode web --outDir dist-web",
     "build": "tsc -b && vite build --mode web --outDir dist-web",
