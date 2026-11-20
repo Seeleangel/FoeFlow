@@ -1,6 +1,5 @@
 import { createSessionPersistence } from '@/lib/generatorSessionPersistence';
 import { applyEditorVerification } from '@/lib/editorialControls';
-import { isWebApp } from '@/lib/platform';
 import { safeArticleHtml } from '@/lib/safeArticleHtml';
 import { downloadBlob } from '@/lib/browserImage';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -20,9 +19,7 @@ import { Button } from '@/components/ui/button';
 import { isAbortError } from '@/lib/agentRuntime';
 import { getAllTemplates } from '@/lib/libraryStorage';
 import { seedBuiltinTemplates } from '@/lib/seedTemplates';
-import { buildHtmlArticle } from '@/lib/htmlBuilder';
 import { exportToDocx } from '@/lib/wordExport';
-import { getDefaultTheme } from '@/lib/themeLoader';
 import { saveDraft, saveConfirmedEditorialDraft } from '@/lib/draftStorage';
 import { AUTO_SAVE_DEBOUNCE_MS } from '@/lib/constants';
 import { track, contentHash } from '@/lib/analytics';
@@ -99,7 +96,6 @@ export default function Generator({ auditOnlyLaunch = false }: { auditOnlyLaunch
   useEffect(() => {
     if (auditOnlyLaunch) setChatMessages([{ role: 'assistant', content: '请粘贴稿件。确认后将只审核、不改动原文。', timestamp: new Date() }]);
   }, [auditOnlyLaunch]);
-  const chatScrollRef = useRef<HTMLDivElement>(null);
   const chatMessagesRef = useRef(chatMessages);
   chatMessagesRef.current = chatMessages;
 
@@ -380,22 +376,6 @@ export default function Generator({ auditOnlyLaunch = false }: { auditOnlyLaunch
     }
   };
 
-  const generateResultFromText = async (text: string) => {
-    if (!selectedTemplate || sessionChanging.current || confirmationInFlight.current || loading) return;
-    try {
-      setEditorial(undefined);
-      setGeneratedText(text);
-      // Remove the # Title line from paragraphs to avoid double rendering in buildHtmlArticle
-      const paragraphs = text.split('\n').filter((p) => p.trim() && !p.startsWith('# '));
-      const titleMatch = text.match(/^#\s+(.*)$/m);
-      const title = titleMatch ? titleMatch[1].trim() : (generatedTitle || selectedTemplate.name);
-      setGeneratedTitle(title);
-      setGeneratedHtml(buildHtmlArticle(title, paragraphs, getDefaultTheme()));
-    } catch (err) {
-      showToast(String(err), 'error');
-    }
-  };
-
   useEffect(() => {
     if (!snapshot.messages.length && !snapshot.generatedText && !snapshot.editorialSession) return;
     const writer=persistenceRef.current!;
@@ -617,7 +597,6 @@ export default function Generator({ auditOnlyLaunch = false }: { auditOnlyLaunch
             inputValue={chatInput}
             loading={loading}
             pipelineLoading={confirming}
-            chatScrollRef={chatScrollRef}
             chatError={chatError}
             activeBatch={activeQuestionBatch}
             notice={questionNotice}
@@ -625,12 +604,6 @@ export default function Generator({ auditOnlyLaunch = false }: { auditOnlyLaunch
             onSend={handleChatSend}
             onStop={stopAllTasks}
             onRetry={handleChatSend}
-            onPreviewInput={isWebApp ? () => {
-              const text = chatInput.trim();
-              if (!text) return;
-              const draft = text.startsWith('# ') ? text : text.includes('\n') ? '# ' + text : '# 未命名稿件\n' + text;
-              void generateResultFromText(draft);
-            } : undefined}
             onOpenWorkspace={tab => { setPreviewOpen(true); setWorkspaceTab(tab); if (window.innerWidth < 1024) setMobileSheet('workspace'); }}
             onStopAction={handleStopAction}
             onQuestionSubmit={payload => { void handleChatSend(payload); }}

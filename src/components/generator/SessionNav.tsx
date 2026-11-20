@@ -19,9 +19,9 @@ export default function SessionNav({ sessions, currentId, onNew, onLoad, onDelet
     return items.length ? [{ label, items }] : [];
   });
   return (
-    <nav aria-label="会话导航" className="flex h-full min-h-0 flex-col bg-stone-50">
+    <nav aria-label="会话导航" className="flex max-h-full min-h-0 flex-col bg-stone-50">
       <div className="border-b border-stone-200 p-3"><Button className="w-full justify-start bg-red-700 text-white hover:bg-red-800" onClick={onNew}><Plus data-icon="inline-start" />新建会话</Button></div>
-      <ScrollArea className="flex-1 px-2 py-3">
+      <ScrollArea className={sessions.length ? 'flex-1 px-2 py-3' : 'shrink-0 px-2 py-3'}>
         {!sessions.length && <div className="px-3 py-6 text-sm text-stone-600"><p>还没有历史会话</p><p className="mt-1 text-xs">新会话会自动保存在这里</p></div>}
         {groups.map(group => <section key={group.label} className="mb-4">
           <h2 className="px-2 pb-2 text-xs font-medium text-stone-500">{group.label}</h2>

@@ -275,7 +275,7 @@ describe('delivery status sections', () => {
 
 describe('conversation question notice and card submission record', () => {
   const batch: QuestionBatch = { id: 'q-chat', createdAtMessageId: 'm1', gapIds: ['g1'], items: [{ gapId: 'g1', gapClass: 'fact', subject: '活动', requested: '出席人数', why: '读者需要', expected: 'free_text', answerSlot: 'slot-g1' }], status: 'active' };
-  const props = { messages: [{ role: 'assistant' as const, content: '请补充信息', timestamp: new Date() }], runs: [], records: [], inputValue: '', loading: false, pipelineLoading: false, chatScrollRef: { current: null }, chatError: null, onInputChange: vi.fn(), onSend: vi.fn(), onStop: vi.fn(), onOpenWorkspace: vi.fn(), onStopAction: vi.fn(), onRetry: vi.fn() };
+  const props = { messages: [{ role: 'assistant' as const, content: '请补充信息', timestamp: new Date() }], runs: [], records: [], inputValue: '', loading: false, pipelineLoading: false, chatError: null, onInputChange: vi.fn(), onSend: vi.fn(), onStop: vi.fn(), onOpenWorkspace: vi.fn(), onStopAction: vi.fn(), onRetry: vi.fn() };
   it('renders the slot rejection notice', () => {
     render(<ConversationPanel {...props} notice="该回答属于已过期的问题批次，请按当前问题重新回答。" />);
     expect(screen.getByRole('status')).toHaveTextContent('已过期');

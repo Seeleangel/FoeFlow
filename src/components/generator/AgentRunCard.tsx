@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Badge } from '@/components/ui/badge';
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
+import { CollapsibleTrigger } from '@/components/ui/collapsible';
+import { Tool, ToolContent } from '@/components/ai-elements/tool';
 import { AlertCircle, CheckCircle2, ChevronDown, Clock3, Loader2, Search, FileText, ScanText, LayoutList, HelpCircle, Send, Wrench } from 'lucide-react';
 import type { RunReport } from '@/lib/editorialTypesV3';
 import type { ToolResult } from '@/lib/editorialTypes';
@@ -51,19 +52,19 @@ export default function AgentRunCard({ report, events, active, candidateRevision
   return (
     <section aria-label="Agent 运行轨迹" className="rounded-xl border border-stone-200 bg-white">
       <span className="sr-only" aria-live="polite">Agent {status}，{stage}</span>
-      <Collapsible open={open} onOpenChange={value => { userToggled.current = true; setOpen(value); }}>
+      <Tool open={open} onOpenChange={value => { userToggled.current = true; setOpen(value); }} className="mb-0 rounded-xl border-stone-200 bg-white">
         <CollapsibleTrigger className="flex w-full items-center gap-2 px-3 py-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500">
           {active ? <Loader2 className="h-4 w-4 animate-spin text-red-600 motion-reduce:animate-none" /> : report?.stop ? <AlertCircle className="h-4 w-4 text-red-600" /> : report?.outcome === 'ready' ? <CheckCircle2 className="h-4 w-4 text-green-700" /> : <Clock3 className="h-4 w-4 text-stone-500" />}
           <span className="text-sm font-medium text-stone-900">Agent · {status}</span>
           <Badge variant="outline" className="ml-auto text-xs font-normal">{stage} · {events.length} 步</Badge>
           <ChevronDown className={`h-4 w-4 text-stone-500 transition-transform duration-160 ${open ? 'rotate-180' : ''} motion-reduce:transition-none`} />
         </CollapsibleTrigger>
-        <CollapsibleContent>
+        <ToolContent className="motion-reduce:animate-none">
           <div className="border-t border-stone-100 px-3 pb-2" aria-live="polite">
             {events.length ? <ul className="divide-y divide-stone-100">{events.map((event, index) => <Step key={`${event.tool}-${index}`} event={event} index={index} />)}</ul> : <p className="py-3 text-sm text-stone-500">{report?.stop ? '任务在首个工具步骤前停止' : '等待首个实际步骤'}</p>}
           </div>
-        </CollapsibleContent>
-      </Collapsible>
+        </ToolContent>
+      </Tool>
       {report?.stop && <div className="p-3 pt-0"><EditorialFailureCard stop={report.stop} candidateRevision={candidateRevision} onAction={onStopAction} retryBlockedReason={retryBlockedReason} disabled={active} /></div>}
     </section>
   );
