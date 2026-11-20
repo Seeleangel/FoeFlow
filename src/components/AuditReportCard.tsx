@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Badge } from '@/components/ui/badge';
+import { Input } from '@/components/ui/input';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { getSeverityColor, getSeverityLabel } from '@/lib/severity';
 import { auditIssueId, updateIssueFeedback } from '@/lib/auditFeedback';
 import type { AuditIssue, AuditRecord } from '@/types';
@@ -38,6 +40,7 @@ interface Props {
 export default function AuditReportCard({ records, busy, onFeedback }: Props) {
   const [expanded, setExpanded] = useState(!busy);
   const [localRecords, setLocalRecords] = useState(records);
+  const [saveStates, setSaveStates] = useState<Record<string, 'saving' | 'saved' | 'failed'>>({});
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const ordered = useMemo(() => [...localRecords].sort((a, b) => a.createdAt - b.createdAt), [localRecords]);
   useEffect(() => { setLocalRecords(records); }, [records]);
@@ -45,13 +48,19 @@ export default function AuditReportCard({ records, busy, onFeedback }: Props) {
   useEffect(() => () => { if (saveTimer.current) clearTimeout(saveTimer.current); }, []);
   if (!ordered.length) return null;
 
+  const persist = async (recordId: string, feedback: AuditRecord['feedback']) => {
+    setSaveStates(current => ({ ...current, [recordId]: 'saving' }));
+    try { await onFeedback(recordId, feedback); setSaveStates(current => ({ ...current, [recordId]: 'saved' })); }
+    catch { setSaveStates(current => ({ ...current, [recordId]: 'failed' })); }
+  };
+
   const update = (record: AuditRecord, issue: AuditIssue, status?: 'accepted' | 'rejected', reason?: string, reasonCode?: Parameters<typeof updateIssueFeedback>[4], debounce = false) => {
     const issueId = auditIssueId(issue);
     const feedback = updateIssueFeedback(record.feedback, issueId, status, reason, reasonCode);
     setLocalRecords(current => current.map(item => item.id === record.id ? { ...item, feedback } : item));
     if (saveTimer.current) clearTimeout(saveTimer.current);
-    if (debounce) saveTimer.current = setTimeout(() => void onFeedback(record.id, feedback), 400);
-    else void onFeedback(record.id, feedback);
+    if (debounce) saveTimer.current = setTimeout(() => void persist(record.id, feedback), 400);
+    else void persist(record.id, feedback);
   };
 
   return (
@@ -66,12 +75,12 @@ export default function AuditReportCard({ records, busy, onFeedback }: Props) {
             const issues = record.resultJson.issues;
             const status = repairStatus(record, ordered[index + 1]);
             return (
-              <article key={record.id} className="border-t border-stone-100 py-4 first:border-t-0 first:pt-0">
-                <div className="mb-3 flex flex-wrap items-center gap-2">
-                  <h3 className="text-sm font-semibold text-stone-800">第 {index + 1} 轮发现 {issues.length} 条问题</h3>
-                  {status && <Badge variant={status === '已修复' ? 'default' : 'destructive'}>{status}</Badge>}
-                  {record.latencyMs != null && <span className="text-xs text-stone-400">{(record.latencyMs / 1000).toFixed(1)} 秒</span>}
-                </div>
+              <details key={record.id} open={!busy && index === ordered.length - 1} className="border-t border-stone-100 py-4 first:border-t-0 first:pt-0">
+                <summary className="mb-3 flex cursor-pointer flex-wrap items-center gap-2">
+                  <span className="text-sm font-semibold text-stone-800">第 {index + 1} 轮 · {record.resultJson.parseStatus === 'failed' ? '解析异常' : `${issues.length} 条问题`}</span>
+                  {status && <Badge variant={status === '已修复' ? 'outline' : 'destructive'} className={status === '已修复' ? 'border-green-200 bg-green-50 text-green-700' : undefined}>{status}</Badge>}
+                  {record.latencyMs != null && <span className="text-xs text-stone-500">{(record.latencyMs / 1000).toFixed(1)} 秒</span>}
+                </summary>
                 {record.resultJson.parseStatus === 'failed' ? (
                   <div className="text-sm text-amber-700">AI 返回格式异常，原始响应已保存。<pre className="mt-2 max-h-32 overflow-auto whitespace-pre-wrap text-xs">{record.resultJson.rawResponse}</pre></div>
                 ) : issues.length === 0 ? <p className="text-sm text-green-700">未发现明显问题</p> : (
@@ -90,10 +99,11 @@ export default function AuditReportCard({ records, busy, onFeedback }: Props) {
                             {feedback && <button type="button" onClick={() => update(record, issue)} className="text-stone-400">撤销</button>}
                           </div>}
                           {!busy && feedback?.status === 'rejected' && <div className="space-y-2">
-                            <select aria-label="驳回理由码" value={feedback.reasonCode ?? ''} onChange={event => update(record, issue, 'rejected', feedback.reason, (event.target.value || undefined) as Parameters<typeof updateIssueFeedback>[4])} className="rounded border border-stone-200 px-2 py-1 text-xs text-stone-600">
-                              <option value="">未分类</option><option value="false_positive">误报</option><option value="not_applicable">不适用</option><option value="style_preference">风格偏好</option><option value="wrong_location">定位错误</option><option value="other">其他</option>
-                            </select>
-                            <input aria-label="驳回理由" value={feedback.reason ?? ''} maxLength={200} placeholder="驳回理由（可选）" onChange={event => update(record, issue, 'rejected', event.target.value, feedback.reasonCode, true)} className="w-full rounded border border-stone-200 px-2 py-1 text-xs text-stone-600" />
+                            <Select value={feedback.reasonCode ?? 'uncategorized'} onValueChange={value => update(record, issue, 'rejected', feedback.reason, (value === 'uncategorized' ? undefined : value) as Parameters<typeof updateIssueFeedback>[4])}>
+                              <SelectTrigger aria-label="驳回理由码" className="h-11 w-full whitespace-normal text-xs text-stone-600"><SelectValue /></SelectTrigger>
+                              <SelectContent><SelectItem value="uncategorized">未分类</SelectItem><SelectItem value="false_positive">误报</SelectItem><SelectItem value="not_applicable">不适用</SelectItem><SelectItem value="style_preference">风格偏好</SelectItem><SelectItem value="wrong_location">定位错误</SelectItem><SelectItem value="other">其他</SelectItem></SelectContent>
+                            </Select>
+                            <Input aria-label="驳回理由" value={feedback.reason ?? ''} maxLength={200} placeholder="驳回理由（可选）" onChange={event => update(record, issue, 'rejected', event.target.value, feedback.reasonCode, true)} className="h-11 w-full text-xs text-stone-600" />
                           </div>}
                         </div>
                       );
@@ -102,9 +112,11 @@ export default function AuditReportCard({ records, busy, onFeedback }: Props) {
                 )}
                 {ordered[index + 1] && ordered[index + 1].inputHash !== record.inputHash && <details className="mt-3 text-xs">
                   <summary className="cursor-pointer text-stone-500">与第 {index + 2} 轮正文 diff</summary>
-                  <pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap rounded bg-stone-50 p-3 text-xs text-stone-600">{versionDiff(record.inputContent, ordered[index + 1].inputContent)}</pre>
+                  <div className="mt-2 max-h-64 overflow-auto rounded bg-stone-50 p-3 font-mono text-xs">{versionDiff(record.inputContent, ordered[index + 1].inputContent).split('\n').map((line, lineIndex) => <div key={lineIndex} className={line.startsWith('- ') ? 'bg-red-50 text-red-800' : line.startsWith('+ ') ? 'bg-green-50 text-green-800' : 'text-stone-600'}>{line}</div>)}</div>
+                  {versionDiff(record.inputContent, ordered[index + 1].inputContent).split('\n').length >= 400 && <p className="mt-1 text-xs text-stone-500">仅显示前 400 行，其余已截断。</p>}
                 </details>}
-              </article>
+                {saveStates[record.id] && <p role="status" className="mt-2 text-xs text-stone-500">{saveStates[record.id] === 'saving' ? '保存中' : saveStates[record.id] === 'saved' ? '已保存' : <button className="text-red-700 underline" onClick={() => void persist(record.id, record.feedback)}>保存失败，重试</button>}</p>}
+              </details>
             );
           })}
         </div>

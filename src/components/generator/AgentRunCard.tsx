@@ -1,0 +1,70 @@
+import { useEffect, useRef, useState } from 'react';
+import { Badge } from '@/components/ui/badge';
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
+import { AlertCircle, CheckCircle2, ChevronDown, Clock3, Loader2, Search, FileText, ScanText, LayoutList, HelpCircle, Send, Wrench } from 'lucide-react';
+import type { RunReport } from '@/lib/editorialTypesV3';
+import type { ToolResult } from '@/lib/editorialTypes';
+import { EditorialFailureCard } from './EditorialFailureCard';
+import type { StopAction } from '@/lib/editorialTypesV3';
+
+const LABELS: Record<string, string> = { search: '检索素材', read: '读取素材', write: '撰写与修订', audit: '审核', review: '交付检查', layout: '排版', ask: '追问', submit: '提交', decide: '决定下一步', preflight: '任务预检', extract: '提取信息', repair: '结构修复', mapping: '回答映射' };
+const icons: Record<string, typeof Search> = { search: Search, read: FileText, write: FileText, audit: ScanText, review: ScanText, layout: LayoutList, ask: HelpCircle, submit: Send };
+
+function Step({ event, index }: { event: ToolResult; index: number }) {
+  const Icon = icons[event.tool] ?? Wrench;
+  const failed = event.status === 'failed' || event.status === 'rejected';
+  return (
+    <li className="flex items-start gap-2 py-2 text-sm">
+      <Icon className="mt-0.5 h-4 w-4 shrink-0 text-stone-500" />
+      <div className="min-w-0 flex-1">
+        <div className="flex flex-wrap items-center gap-2"><span className="font-medium text-stone-800">{LABELS[event.tool] ?? event.tool}</span><span className={failed ? 'text-red-700' : 'text-stone-500'}>{failed ? '失败' : event.status === 'no_progress' ? '未变更' : '已完成'}</span></div>
+        <p className="mt-0.5 truncate text-xs text-stone-500">{event.tool === 'audit' && event.audit ? `本轮发现 ${event.audit.issues.length} 条问题` : event.code.replace(/_/g, ' ')}</p>
+        <details className="mt-1 text-xs text-stone-500"><summary className="cursor-pointer">技术详情</summary><code className="mt-1 block whitespace-pre-wrap break-words">{event.code}{event.diagnostics.length ? `\n${event.diagnostics.map(item => item.message).join('\n')}` : ''}</code></details>
+      </div>
+      <span className="text-xs text-stone-500">#{index + 1}</span>
+    </li>
+  );
+}
+
+interface Props {
+  report?: RunReport;
+  events: ToolResult[];
+  active: boolean;
+  candidateRevision?: number;
+  onStopAction: (action: StopAction) => void;
+  retryBlockedReason?: string;
+}
+
+export default function AgentRunCard({ report, events, active, candidateRevision, onStopAction, retryBlockedReason }: Props) {
+  const [open, setOpen] = useState(active);
+  const userToggled = useRef(false);
+  const wasActive = useRef(active);
+  useEffect(() => {
+    if (active) setOpen(true);
+    else if (wasActive.current && !userToggled.current && report?.outcome === 'ready' && !report.stop) setOpen(false);
+    wasActive.current = active;
+  }, [active, report]);
+  const latest = events[events.length - 1];
+  const status = active ? '进行中' : report?.stop ? '失败' : report?.outcome === 'ready' ? '已完成' : report?.outcome === 'cancelled' ? '已停止' : '等待用户';
+  const modelStage = report?.modelCalls[report.modelCalls.length - 1]?.stage;
+  const stage = latest ? LABELS[latest.tool] ?? latest.tool : modelStage ? LABELS[modelStage.split(':')[0]] ?? '任务处理' : report?.stop ? '任务未完成' : '准备中';
+  return (
+    <section aria-label="Agent 运行轨迹" className="rounded-xl border border-stone-200 bg-white">
+      <span className="sr-only" aria-live="polite">Agent {status}，{stage}</span>
+      <Collapsible open={open} onOpenChange={value => { userToggled.current = true; setOpen(value); }}>
+        <CollapsibleTrigger className="flex w-full items-center gap-2 px-3 py-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500">
+          {active ? <Loader2 className="h-4 w-4 animate-spin text-red-600 motion-reduce:animate-none" /> : report?.stop ? <AlertCircle className="h-4 w-4 text-red-600" /> : report?.outcome === 'ready' ? <CheckCircle2 className="h-4 w-4 text-green-700" /> : <Clock3 className="h-4 w-4 text-stone-500" />}
+          <span className="text-sm font-medium text-stone-900">Agent · {status}</span>
+          <Badge variant="outline" className="ml-auto text-xs font-normal">{stage} · {events.length} 步</Badge>
+          <ChevronDown className={`h-4 w-4 text-stone-500 transition-transform duration-160 ${open ? 'rotate-180' : ''} motion-reduce:transition-none`} />
+        </CollapsibleTrigger>
+        <CollapsibleContent>
+          <div className="border-t border-stone-100 px-3 pb-2" aria-live="polite">
+            {events.length ? <ul className="divide-y divide-stone-100">{events.map((event, index) => <Step key={`${event.tool}-${index}`} event={event} index={index} />)}</ul> : <p className="py-3 text-sm text-stone-500">{report?.stop ? '任务在首个工具步骤前停止' : '等待首个实际步骤'}</p>}
+          </div>
+        </CollapsibleContent>
+      </Collapsible>
+      {report?.stop && <div className="p-3 pt-0"><EditorialFailureCard stop={report.stop} candidateRevision={candidateRevision} onAction={onStopAction} retryBlockedReason={retryBlockedReason} disabled={active} /></div>}
+    </section>
+  );
+}

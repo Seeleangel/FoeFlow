@@ -2,6 +2,8 @@ import { getDb } from '@/hooks/useDb';
 import { EditorialSessionSchema, stableJson, type EditorialSession } from './editorialTypes';
 import { normalizeLegacySession } from './editorialCompatibility';
 import type { EditorialHandoff } from './editorialAgent';
+import type { ToolResult } from './editorialTypes';
+import type { RunReport } from './editorialTypesV3';
 
 export interface PersistedSessionBase {sessionId:string;paramsJson:string|null}
 export interface GeneratorSessionState {
@@ -23,6 +25,7 @@ export interface GeneratorSessionState {
   editorial?: EditorialHandoff;
   editorialSession?: EditorialSession;
   creationMode?: 'agent' | 'manual';
+  runHistory?: { runId: string; events: ToolResult[]; report?: RunReport; candidateRevision?: number }[];
 }
 
 export interface GeneratorSession {
@@ -92,6 +95,7 @@ function rowToSession(row: GeneratorSessionRow): GeneratorSession {
       editorial: (parsed.editorial as EditorialHandoff | undefined),
       editorialSession,
       creationMode: parsed.creationMode === 'manual' ? 'manual' : 'agent',
+      runHistory: (parsed.runHistory as GeneratorSessionState['runHistory']) ?? [],
     },
     createdAt: row.created_at,
     updatedAt: row.created_at,

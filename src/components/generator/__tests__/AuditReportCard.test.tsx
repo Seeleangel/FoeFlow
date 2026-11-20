@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import AuditReportCard from '../../AuditReportCard';
 import type { AuditRecord } from '@/types';
@@ -12,16 +12,19 @@ describe('Agent audit report versions and feedback', () => {
   it('keeps both versions, shows the diff and persists feedback with reason codes', async () => {
     const onFeedback = vi.fn(async () => {});
     render(<AuditReportCard records={[record('r2', 'hash-2', '# 标题\n请登录平台', []), record('r1', 'hash-1', '# 标题\n请登陆平台')]} busy={false} onFeedback={onFeedback} />);
-    expect(screen.getByText('第 1 轮发现 1 条问题')).toBeInTheDocument();
-    expect(screen.getByText('第 2 轮发现 0 条问题')).toBeInTheDocument();
+    expect(screen.getByText('第 1 轮 · 1 条问题')).toBeInTheDocument();
+    expect(screen.getByText('第 2 轮 · 0 条问题')).toBeInTheDocument();
     expect(screen.getByText('已修复')).toBeInTheDocument();
     expect(screen.getByText(/- 请登陆平台/)).toBeInTheDocument();
     expect(screen.getByText(/\+ 请登录平台/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '采纳' }));
     expect(onFeedback).toHaveBeenCalledWith('r1', { 'issue-1#1': { status: 'accepted' } });
     fireEvent.click(screen.getByRole('button', { name: '驳回' }));
-    fireEvent.change(screen.getByLabelText('驳回理由码'), { target: { value: 'false_positive' } });
-    expect(onFeedback).toHaveBeenLastCalledWith('r1', { 'issue-1#1': { status: 'rejected', reasonCode: 'false_positive' } });
+    fireEvent.click(screen.getByRole('combobox', { name: '驳回理由码' }));
+    const option = await screen.findByRole('option', { name: '误报' });
+    fireEvent.pointerEnter(option, { pointerType: 'touch' });
+    fireEvent.click(option);
+    await waitFor(() => expect(onFeedback).toHaveBeenLastCalledWith('r1', { 'issue-1#1': { status: 'rejected', reasonCode: 'false_positive' } }));
   });
 
   it('collapses and disables feedback during automatic repair', () => {

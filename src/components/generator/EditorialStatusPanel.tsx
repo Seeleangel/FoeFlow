@@ -5,7 +5,6 @@ import { editorialStopExplanation } from '@/lib/editorialStatus';
 import { deriveGaps } from '@/lib/editorialGaps';
 import { deriveFailureView } from '@/lib/editorialFailure';
 import { ASSET_STATE_LABEL, PERMISSION_STATE_LABEL, formatConstraint, formatGapReason, gapStateLabel, hasCjk } from '@/lib/editorialDisplay';
-import { EditorialFailureCard } from './EditorialFailureCard';
 
 const SECTION = 'rounded-lg border border-stone-200 bg-white p-3';
 const HEADING = 'text-sm font-semibold text-stone-900';
@@ -13,7 +12,16 @@ const BODY = 'mt-1.5 text-sm text-stone-700';
 const MINOR = 'text-xs text-stone-600';
 const BADGE = 'ml-2 rounded-full border border-stone-300 px-2 py-0.5 text-xs font-normal text-stone-600';
 
-export function EditorialStatusPanel({ session: s, onWaiveSource, onVerify, onSelectOutput, onResolveDiagnostic, onStopAction, retryBlockedReason, disabled = false, canConfirm = false }: {
+export function editorialCheckCount(s: EditorialSession): number {
+  const notes = new Set([...(s.editorialNotes ?? []), ...(s.candidate?.editorialNotes ?? []), ...(s.review?.notes ?? [])].map(note => note.text)).size;
+  const gaps = [...new Map([...s.gaps, ...deriveGaps(s)].map(gap => [gap.id, gap])).values()]
+    .filter(gap => gap.gapClass !== 'internal' && gap.state !== 'resolved' && gap.state !== 'waived').length;
+  const failure = deriveFailureView(s);
+  const human = s.task.criteria.filter(criterion => criterion.verification === 'human' && !s.humanVerifications.some(verification => verification.criterionId === criterion.id && verification.status === 'pass')).length;
+  return (s.gate?.blockers.length ?? 0) + notes + gaps + (s.gapDecisions?.length ?? 0) + (failure.stop ? 1 : 0) + failure.diagnostics.length + (s.candidate?.assets.length ?? 0) + s.task.sourceWaivers.length + human;
+}
+
+export function EditorialStatusPanel({ session: s, onWaiveSource, onVerify, onSelectOutput, onResolveDiagnostic, disabled = false }: {
   session: EditorialSession; onWaiveSource?: (id: string) => void; onVerify?: (id: string) => void;
   onResolveDiagnostic?: (owner: string) => void; onSelectOutput?: (output: 'candidate' | 'committed' | 'legacy') => void;
   onStopAction: (action: StopAction) => void; retryBlockedReason?: string; disabled?: boolean; canConfirm?: boolean;
@@ -24,11 +32,15 @@ export function EditorialStatusPanel({ session: s, onWaiveSource, onVerify, onSe
   const visibleGaps = allGaps.filter(gap => gap.gapClass !== 'internal');
   const deliveryConstraints = visibleGaps.filter(gap => gap.gapClass === 'constraint' && (gap.state === 'unmet' || gap.state === 'blocked_by_constraint'));
   const failure = deriveFailureView(s);
+  if (!s.lastRun?.stop && failure.stop) {
+    const primary = s.diagnostics.find(diagnostic => diagnostic.code === failure.stop?.code && diagnostic.owner === failure.stop?.stage);
+    if (primary) failure.diagnostics.unshift(primary);
+  }
   const editorDecisions = [...(s.gapDecisions ?? [])].filter(decision => decision.kind === 'defer' || decision.kind === 'deny' || decision.kind === 'omit');
   const decisionText = (kind: string) => kind === 'deny' ? '编辑不允许使用该素材' : kind === 'omit' ? '编辑选择省略该项' : '编辑已知悉并选择继续';
   return <aside aria-label="编辑状态与备注" className="space-y-2 rounded-xl border border-stone-200 bg-stone-50 p-3 text-sm">
     {failure.stop
-      ? <EditorialFailureCard stop={failure.stop} candidateRevision={s.candidate?.revision} onAction={onStopAction} retryBlockedReason={retryBlockedReason} disabled={disabled} canConfirm={canConfirm} />
+      ? <p role="status" className="font-semibold">本轮诊断与候选版本已保留在运行轨迹。</p>
       : <p role="status" className="font-semibold">{s.selectedOutput === 'committed' ? '正在查看原确认稿' : s.selectedOutput === 'legacy' ? '正在查看历史确认稿' : editorialStopExplanation(s)}</p>}
     {(s.committed?.confirmation || s.legacy?.confirmed || s.candidate) && <div className={`${SECTION} flex flex-wrap gap-2`}>
       {s.committed?.confirmation && <button disabled={disabled} onClick={() => onSelectOutput?.('committed')}>查看原确认稿</button>}

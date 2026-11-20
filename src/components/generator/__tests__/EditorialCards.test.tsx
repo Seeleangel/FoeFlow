@@ -2,12 +2,15 @@ import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/re
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { EditorialFailureCard } from '../EditorialFailureCard';
 import { QuestionBatchCard } from '../QuestionBatchCard';
-import { EditorialStatusPanel } from '../EditorialStatusPanel';
-import ChatPanel from '../ChatPanel';
+import { EditorialStatusPanel, editorialCheckCount } from '../EditorialStatusPanel';
+import AgentRunCard from '../AgentRunCard';
+import ConversationPanel from '../ConversationPanel';
 import { currentInputKey } from '@/lib/editorialTypes';
-import type { QuestionBatch, StopAction, StopRecord } from '@/lib/editorialTypesV3';
+import type { QuestionBatch, StopAction, StopRecord, RunReport } from '@/lib/editorialTypesV3';
+import type { AuditRecord } from '@/types';
 import type { EditorialSession } from '@/lib/editorialTypes';
 import { uiReady } from '@/lib/__tests__/editorialUiFixture';
+vi.mock('@/lib/platform', () => ({ isWebApp: true }));
 afterEach(cleanup);
 
 function stopRecord(cls: 'external' | 'internal' | 'input', code: string, headline: string, actions: StopAction[], overrides: Partial<StopRecord> = {}): StopRecord {
@@ -37,6 +40,16 @@ describe('editorial failure card', () => {
     fireEvent.click(screen.getByRole('button', { name: '重试' }));
     expect(onAction).toHaveBeenCalledTimes(1);
     expect(onAction).toHaveBeenCalledWith('retry');
+  });
+
+  it('describes a preflight stop in product language without waiting for a tool step', () => {
+    const { stop } = withStop('external', 'model_unavailable', '模型服务暂时不可用', ['retry']);
+    const report: RunReport = { runId: 'r', startedAt: '', endedAt: '', outcome: 'stopped', stop, modelCalls: [{ stage: 'preflight' } as RunReport['modelCalls'][number]], agentDiagnostics: [] };
+    render(<AgentRunCard report={report} events={[]} active={false} onStopAction={vi.fn()} />);
+    expect(screen.getByText('任务预检 · 0 步')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Agent · 失败/ }));
+    expect(screen.getByText('任务在首个工具步骤前停止')).toBeInTheDocument();
+    expect(screen.queryByText(/preflight|等待首个实际步骤/)).not.toBeInTheDocument();
   });
 
   it('renders supply and waive and calls the router once each', () => {
@@ -169,6 +182,10 @@ describe('question batch card', () => {
 });
 
 describe('delivery status sections', () => {
+  it('counts notes and other visible checks beyond gate blockers', () => {
+    const session = uiReady();
+    expect(editorialCheckCount(session)).toBeGreaterThan(session.gate?.blockers.length ?? 0);
+  });
   it('keeps pending askable facts, excludes internal/constraint, and shows delivery measurement, deferrals and agent diagnostics', () => {
     const session = uiReady();
     session.gaps = [
@@ -218,32 +235,27 @@ describe('delivery status sections', () => {
     expect(screen.getByText('待补充')).toBeInTheDocument();
   });
 
-  it('renders one internal card for a block diagnostic without lastRun.stop and keeps other blocks in Agent 诊断', () => {
+  it('keeps block diagnostics in Agent 诊断 without duplicating the run failure card', () => {
     const session = uiReady();
     session.diagnostics = [
       { owner: 'write:validation', code: 'invalid_artifact', message: '生成的正文未通过校验', refs: [], gateEffect: 'block' },
       { owner: 'facts:claims:x', code: 'unsafe_fact_snapshot', message: '事实快照不安全', refs: [], gateEffect: 'block' },
     ];
     render(<EditorialStatusPanel session={session} onStopAction={vi.fn()} />);
-    expect(screen.getAllByRole('region', { name: '本轮失败' })).toHaveLength(1);
-    expect(screen.getByRole('alert')).toBeInTheDocument();
-    const failureText = screen.getByRole('region', { name: '本轮失败' }).textContent ?? '';
-    expect(failureText).toContain('诊断码：unsafe_fact_snapshot');
-    expect(failureText).toContain('阶段：facts:claims:x');
-    expect(screen.getAllByText('会阻止成稿')).toHaveLength(1);
+    expect(screen.queryByRole('region', { name: '本轮失败' })).not.toBeInTheDocument();
+    expect(screen.getAllByText('会阻止成稿')).toHaveLength(2);
     expect(screen.getByText(/诊断码：invalid_artifact/)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '重试' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '复制诊断编号' })).toBeInTheDocument();
-    expect(screen.getByText('会阻止成稿')).toBeInTheDocument();
+    expect(screen.getByText(/诊断码：unsafe_fact_snapshot/)).toBeInTheDocument();
   });
 
-  it('prefers lastRun.stop over a synthesized block card and never renders two cards', () => {
+  it('leaves stopped-run presentation to the run card and retains diagnostic details', () => {
     const { session, stop } = withStop('internal', 'invalid_artifact', '生成的正文未通过校验', ['retry', 'report']);
     session.diagnostics = [{ owner: 'write:validation', code: 'invalid_artifact', message: '生成的正文未通过校验', refs: [], gateEffect: 'block' }];
     render(<EditorialStatusPanel session={session} onStopAction={vi.fn()} />);
     expect(stop.code).toBe('invalid_artifact');
-    expect(screen.getAllByRole('region', { name: '本轮失败' })).toHaveLength(1);
-    expect(screen.getByRole('region', { name: '本轮失败' }).textContent).toContain('诊断编号：trace-unit-1');
+    expect(screen.queryByRole('region', { name: '本轮失败' })).not.toBeInTheDocument();
+    expect(screen.getByText('本轮诊断与候选版本已保留在运行轨迹。')).toBeInTheDocument();
+    expect(screen.queryByText(/诊断码：invalid_artifact/)).not.toBeInTheDocument();
   });
 
   it('omits the 素材状态 section when there are no assets and shows it when present', () => {
@@ -261,26 +273,31 @@ describe('delivery status sections', () => {
   });
 });
 
-describe('chat panel question notice and card submission record', () => {
+describe('conversation question notice and card submission record', () => {
   const batch: QuestionBatch = { id: 'q-chat', createdAtMessageId: 'm1', gapIds: ['g1'], items: [{ gapId: 'g1', gapClass: 'fact', subject: '活动', requested: '出席人数', why: '读者需要', expected: 'free_text', answerSlot: 'slot-g1' }], status: 'active' };
-  const props = { messages: [{ role: 'assistant' as const, content: '请补充信息', timestamp: new Date() }], inputValue: '', loading: false, pipelineLoading: false, showHistory: false, sessions: [], currentSessionId: 's', chatScrollRef: { current: null }, chatError: null, onInputChange: vi.fn(), onSend: vi.fn(), onNewSession: vi.fn(), onLoadSession: vi.fn(), onDeleteSession: vi.fn(), onToggleHistory: vi.fn(), onGeneratePreview: vi.fn(), allowMessagePreview: false, onRetry: vi.fn() };
+  const props = { messages: [{ role: 'assistant' as const, content: '请补充信息', timestamp: new Date() }], runs: [], records: [], inputValue: '', loading: false, pipelineLoading: false, chatScrollRef: { current: null }, chatError: null, onInputChange: vi.fn(), onSend: vi.fn(), onStop: vi.fn(), onOpenWorkspace: vi.fn(), onStopAction: vi.fn(), onRetry: vi.fn() };
   it('renders the slot rejection notice', () => {
-    render(<ChatPanel {...props} notice="该回答属于已过期的问题批次，请按当前问题重新回答。" />);
+    render(<ConversationPanel {...props} notice="该回答属于已过期的问题批次，请按当前问题重新回答。" />);
     expect(screen.getByRole('status')).toHaveTextContent('已过期');
   });
   it('labels card submissions as 卡片提交记录 and keeps full text plus a short bubble', () => {
     const onSubmit = vi.fn();
-    render(<ChatPanel {...props} activeBatch={batch} onQuestionSubmit={onSubmit} />);
+    render(<ConversationPanel {...props} activeBatch={batch} onQuestionSubmit={onSubmit} />);
     fireEvent.change(screen.getByLabelText('出席人数'), { target: { value: '30 人' } });
     fireEvent.click(screen.getByRole('button', { name: '提交回答' }));
     expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ batchId: 'q-chat', slots: [{ gapId: 'g1', value: '30 人' }], text: expect.stringContaining('[卡片提交记录]'), bubbleText: '已提交 1 项回答：活动' }));
   });
-  it('keeps the batch outside the message scroll area with a capped, scrollable list', () => {
-    render(<ChatPanel {...props} activeBatch={batch} onQuestionSubmit={vi.fn()} />);
-    const card = screen.getByRole('region', { name: '待回答的问题批次' });
-    expect(card.parentElement?.className).toContain('max-h-[60%]');
-    expect(card.parentElement?.className).toContain('shrink-0');
-    expect(card.className).toContain('min-h-0');
-    expect(screen.getByRole('group', { name: '问题列表（可滚动）' }).className).toContain('overflow-y-auto');
+  it('orders each instruction, run and milestones chronologically with sorted audit counts', () => {
+    const run = (runId: string, time: number): RunReport => ({ runId, startedAt: new Date(time).toISOString(), endedAt: new Date(time + 400).toISOString(), outcome: 'ready', modelCalls: [], agentDiagnostics: [] });
+    const audit = (id: string, createdAt: number, count: number): AuditRecord => ({ id, inputType: 'text', inputContent: id, resultJson: { issues: Array.from({ length: count }, () => ({ ruleId: 'typo', dimension: 'text', severity: 'high', location: 'x', message: 'x', suggestion: '' })), parseStatus: 'ok' }, usage: null, latencyMs: 1, modelName: 'm', feedback: {}, sessionId: 's', inputHash: id, promptHash: 'p', createdAt });
+    const messages = [
+      { role: 'user' as const, content: '第一轮', timestamp: new Date(1000), isHistorical: true },
+      { role: 'assistant' as const, content: '完成一', timestamp: new Date(3000), isHistorical: true },
+      { role: 'user' as const, content: '第二轮', timestamp: new Date(4000), isHistorical: true },
+      { role: 'assistant' as const, content: '完成二', timestamp: new Date(6000), isHistorical: true },
+    ];
+    const { container } = render(<ConversationPanel {...props} messages={messages} runs={[{ runId: 'r1', events: [], report: run('r1', 2000) }, { runId: 'r2', events: [], report: run('r2', 5000) }]} records={[audit('new', 5500, 0), audit('old', 2500, 1)]} />);
+    expect([...container.querySelectorAll('[data-timeline-kind]')].map(node => node.getAttribute('data-timeline-kind'))).toEqual(['user', 'run', 'audit', 'assistant', 'user', 'run', 'audit', 'assistant']);
+    expect(screen.getByText('审核报告 · 第 2 轮 · 0 条问题')).toBeInTheDocument();
   });
 });

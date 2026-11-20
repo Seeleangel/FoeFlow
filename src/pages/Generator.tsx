@@ -30,10 +30,11 @@ import { deleteBusinessSession } from '@/lib/analyticsRetention';
 import { getAllAuditRecords, updateAuditFeedback } from '@/lib/auditStorage';
 import { classifyAuditOnlyIntent, prepareAuditOnlySession } from '@/lib/editorialAuditOnly';
 import { showToast } from '@/components/ui/toaster';
-import ChatPanel from '@/components/generator/ChatPanel';
-import AgentStreamPanel from '@/components/generator/AgentStreamPanel';
+import SessionNav from '@/components/generator/SessionNav';
+import ConversationPanel, { type RunHistoryEntry } from '@/components/generator/ConversationPanel';
+import WorkspacePanel, { type WorkspaceTab } from '@/components/generator/WorkspacePanel';
 import { Sheet, SheetContent, SheetTitle } from '@/components/ui/sheet';
-import PreviewPanel from '@/components/generator/PreviewPanel';
+import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@/components/ui/alert-dialog';
 import {
   loadGeneratorSession,
   deleteGeneratorSession,
@@ -54,6 +55,14 @@ export default function Generator({ auditOnlyLaunch = false }: { auditOnlyLaunch
   const [auditOnlyMode, setAuditOnlyMode] = useState(auditOnlyLaunch);
   const [auditRecords, setAuditRecords] = useState<AuditRecord[]>([]);
   const [previewOpen, setPreviewOpen] = useState(false);
+  const [workspaceTab, setWorkspaceTab] = useState<WorkspaceTab>('preview');
+  const [previewDismissed, setPreviewDismissed] = useState(false);
+  const [mobileSheet, setMobileSheet] = useState<'history' | 'workspace' | null>(null);
+  const [runHistory, setRunHistory] = useState<RunHistoryEntry[]>([]);
+  const [pendingAuditText, setPendingAuditText] = useState<string | null>(null);
+  const [conflictOpen, setConflictOpen] = useState(false);
+  const intentDecisionRef = useRef<'audit' | 'write' | null>(null);
+  const panelStates = useRef(new Map<string, { open: boolean; tab: WorkspaceTab; dismissed: boolean }>());
   const [templates, setTemplates] = useState<StyleTemplate[]>([]);
   const [selectedId, setSelectedId] = useState<string>('');
   // 仅保留创作 Agent 模式
@@ -64,7 +73,6 @@ export default function Generator({ auditOnlyLaunch = false }: { auditOnlyLaunch
   const [generatedTitle, setGeneratedTitle] = useState('');
   const [loading, setLoading] = useState(false);
   const [editorial, setEditorial] = useState<EditorialHandoff>();
-  const [editorialProgress, setEditorialProgress] = useState('');
   const [confirming, setConfirming] = useState(false);
   const [questionNotice, setQuestionNotice] = useState('');
   const confirmationInFlight = useRef(false);
@@ -76,11 +84,11 @@ export default function Generator({ auditOnlyLaunch = false }: { auditOnlyLaunch
   const editorialSession = editorialState.session;
   const activeQuestionBatch = editorialSession?.activeBatchId ? editorialSession.questionBatches?.find(batch => batch.id === editorialSession.activeBatchId && batch.status === 'active') : undefined;
   const [persistenceConflict,setPersistenceConflict]=useState(false);
+  const [savePending,setSavePending]=useState(false);
   const makePersistence=(id:string,base?:PersistedSessionBase)=>createSessionPersistence(id,base,()=>{setPersistenceConflict(true);cancelChatRun();setLoading(false);});
   const persistenceRef=useRef<ReturnType<typeof createSessionPersistence>|null>(null);
   if(!persistenceRef.current)persistenceRef.current=makePersistence(session);
   const loadSessionOnMount=useRef<((id:string)=>Promise<void>)|undefined>(undefined);
-  const [showHistory, setShowHistory] = useState(false);
   const sessionRef = useRef(session);
   sessionRef.current = session;
   const refreshAuditRecords = async (id = sessionRef.current) => {
@@ -124,13 +132,6 @@ export default function Generator({ auditOnlyLaunch = false }: { auditOnlyLaunch
     init();
   }, []);
 
-  useEffect(() => {
-    // Scroll to bottom on new messages
-    if (chatScrollRef.current) {
-      chatScrollRef.current.scrollTop = chatScrollRef.current.scrollHeight;
-    }
-  }, [chatMessages, loading]);
-
   const agentView=editorialSession ? editorialPreviewFields(editorialSession) : undefined;
   const snapshot = useMemo<GeneratorSessionState>(() => {
     const agentView=editorialSession ? editorialPreviewFields(editorialSession) : undefined;
@@ -139,8 +140,8 @@ export default function Generator({ auditOnlyLaunch = false }: { auditOnlyLaunch
     chatInput, generatedText:agentView?.contentText ?? generatedText, generatedHtml:agentView?.contentHtml ?? generatedHtml, generatedTitle:agentView?.title ?? generatedTitle, layoutHtml:agentView?.contentHtml ?? generatedHtml,
     layoutStrategyJson: '', styleSpecJson: '', selectedDirectionJson: '',
     selectedTemplateId: selectedId,
-    editorial, editorialSession,
-  }); }, [chatMessages, chatInput, generatedText, generatedHtml, generatedTitle, selectedId, editorial, editorialSession]);
+    editorial, editorialSession, runHistory,
+  }); }, [chatMessages, chatInput, generatedText, generatedHtml, generatedTitle, selectedId, editorial, editorialSession, runHistory]);
 
   const flushSave = async () => {
     if (snapshot.messages.length || snapshot.generatedText || snapshot.editorialSession) await persistenceRef.current!.save(snapshot);
@@ -148,19 +149,19 @@ export default function Generator({ auditOnlyLaunch = false }: { auditOnlyLaunch
 
   const stopAllTasks = () => {
     cancelChatRun();
-    setLoading(false); setEditorialProgress('');
+    setLoading(false);
   };
 
-  const handleNewSession = async () => {
+  const handleNewSession = async (discardLocal = false) => {
     if (confirmationInFlight.current || sessionChanging.current) return;
     sessionChanging.current = true;
     try {
       stopAllTasks();
       lastUserInputRef.current = '';
       setChatError(null);
-      await flushSave();
+      if (!discardLocal) await flushSave();
       const newId = `generator_${Date.now()}`;
-      persistenceRef.current=makePersistence(newId);setPersistenceConflict(false);
+      persistenceRef.current=makePersistence(newId);setPersistenceConflict(false);setSavePending(false);
       setSession(newId);
       setChatMessages([]);
       setChatInput('');
@@ -170,9 +171,13 @@ export default function Generator({ auditOnlyLaunch = false }: { auditOnlyLaunch
       setEditorial(undefined);
       setAuditOnlyMode(auditOnlyLaunch);
       setAuditRecords([]);
+      setRunHistory([]);
+      setPreviewOpen(false);
+      setPreviewDismissed(false);
+      setWorkspaceTab('preview');
+      setMobileSheet(null);
       editorialState.restore(undefined);
-      setShowHistory(false);
-    } catch { showToast('会话未保存，本地候选仍保留；请处理版本冲突或重试。','error'); } finally {
+    } catch (error) { console.error('[Generator] new session transition failed', error); showToast('会话未保存，本地候选仍保留；请处理版本冲突或重试。','error'); } finally {
       sessionChanging.current = false;
     }
   };
@@ -180,7 +185,6 @@ export default function Generator({ auditOnlyLaunch = false }: { auditOnlyLaunch
   const handleLoadSession = async (sessionId: string, discardLocal=false) => {
     if (confirmationInFlight.current || sessionChanging.current) return;
     if (sessionId === sessionRef.current && !discardLocal) {
-      setShowHistory(false);
       return;
     }
     sessionChanging.current = true;
@@ -191,7 +195,7 @@ export default function Generator({ auditOnlyLaunch = false }: { auditOnlyLaunch
       if (loaded) {
         lastUserInputRef.current = '';
         setChatError(null);
-        persistenceRef.current=makePersistence(sessionId,loaded.persistedBase);setPersistenceConflict(false);
+        persistenceRef.current=makePersistence(sessionId,loaded.persistedBase);setPersistenceConflict(false);setSavePending(false);
         setSession(sessionId);
         setChatMessages(
           loaded.state.messages.map((m) => ({ ...m, timestamp: new Date(m.timestamp), isHistorical: true }))
@@ -203,9 +207,14 @@ export default function Generator({ auditOnlyLaunch = false }: { auditOnlyLaunch
         setEditorial(loaded.state.editorial);
         setAuditOnlyMode(auditOnlyLaunch || loaded.state.editorialSession?.mode === 'audit_only');
         editorialState.restore(loaded.state.editorialSession);
+        setRunHistory(loaded.state.runHistory ?? []);
+        const panel = panelStates.current.get(sessionId);
+        setPreviewOpen(panel?.open ?? false);
+        setWorkspaceTab(panel?.tab ?? 'preview');
+        setPreviewDismissed(panel?.dismissed ?? false);
+        setMobileSheet(null);
       }
-      setShowHistory(false);
-    } catch { showToast('会话未保存，本地候选仍保留；请处理版本冲突或重试。','error'); } finally {
+    } catch (error) { console.error('[Generator] session load failed', error); showToast('会话未保存，本地候选仍保留；请处理版本冲突或重试。','error'); } finally {
       sessionChanging.current = false;
     }
   };
@@ -252,7 +261,8 @@ export default function Generator({ auditOnlyLaunch = false }: { auditOnlyLaunch
       setEditorial({ status: 'pending', notes: [], sources: [] });
     }
     const content = result.type === 'question' ? formatQuestionBubble(result.question) : result.session.mode === 'audit_only' && result.type === 'draft' ? '审核完成，原文未修改。请查看审核报告。' : editorialStopExplanation(result.session);
-    setChatMessages([...baseMessages, { role: 'assistant', content, timestamp: new Date() }]);
+    if (result.session.lastRun?.stop) setChatMessages(baseMessages);
+    else setChatMessages([...baseMessages, { role: 'assistant', content, timestamp: new Date() }]);
   };
 
   const handleChatSend = async (overrideText?: unknown) => {
@@ -268,19 +278,21 @@ export default function Generator({ auditOnlyLaunch = false }: { auditOnlyLaunch
 
       if (!selectedTemplate) return;
 
-      let auditOnly = auditOnlyMode || editorialSession?.mode === 'audit_only';
+      const intentDecision = intentDecisionRef.current;
+      intentDecisionRef.current = null;
+      let auditOnly = intentDecision ? intentDecision === 'audit' : auditOnlyMode || editorialSession?.mode === 'audit_only';
       if (auditOnly && /退出纯审核|继续写作|请(?:帮我)?改写|直接改写|重写|修改成/.test(text) && !/不要改写|别改写/.test(text)) {
         continueWriting();
         auditOnly = false;
       }
-      if (!auditOnly && !questionPayload) {
+      if (!auditOnly && !questionPayload && !intentDecision) {
         setLoading(true);
         try {
           const detected = await classifyAuditOnlyIntent(text, chatRun.signal);
           if (!chatRun.isCurrent()) return;
-          if (detected && window.confirm('识别为纯审核。确认只审核、不改动原文吗？')) {
-            auditOnly = true;
-            setAuditOnlyMode(true);
+          if (detected) {
+            setPendingAuditText(text);
+            return;
           }
         } catch (error) {
           if (isAbortError(error)) throw error;
@@ -304,6 +316,7 @@ export default function Generator({ auditOnlyLaunch = false }: { auditOnlyLaunch
           const messageId = 'message-' + (retrying ? latestMessage.timestamp : newUserMessage.timestamp).getTime() + '-' + newMessages.length;
           editorialState.appendMessage(text, messageId, questionPayload ? { replyToBatchId: questionPayload.batchId, slots: questionPayload.slots } : undefined);
           const owner = editorialState.begin();
+          setRunHistory(current => [...current, { runId: owner.runId, events: [], candidateRevision: owner.session.candidate?.revision }]);
           if (auditOnly && owner.session.mode !== 'audit_only') prepareAuditOnlySession(owner.session, text);
           const targetSession = sessionRef.current,writer=persistenceRef.current!;
           const isCurrent = () => chatRun.isCurrent() && owner.isCurrent() && persistenceRef.current===writer && !writer.hasConflict() && sessionRef.current === targetSession;
@@ -311,18 +324,21 @@ export default function Generator({ auditOnlyLaunch = false }: { auditOnlyLaunch
             session: owner.session, runId: owner.runId,
             template: { name: selectedTemplate.name, structureJson: selectedTemplate.structureJson },
             signal: chatRun.signal, isCurrent,
-            onCheckpoint: next => { if (isCurrent()) owner.checkpoint(next); },
-            onStep: label => { if (isCurrent()) setEditorialProgress(label); },
-            onToolResult: result => { if (result.tool === 'audit') void refreshAuditRecords().catch(console.error); },
+            onCheckpoint: next => { if (isCurrent()) { owner.checkpoint(next); setRunHistory(current => current.map(run => run.runId === owner.runId ? { ...run, report: next.lastRun, candidateRevision: next.candidate?.revision } : run)); } },
+            onToolResult: result => {
+              setRunHistory(current => current.map(run => run.runId === owner.runId ? { ...run, events: [...run.events, result] } : run));
+              if (result.tool === 'audit') void refreshAuditRecords().catch(console.error);
+            },
           });
           if (!isCurrent()) return;
           owner.checkpoint(result.session);
+          setRunHistory(current => current.map(run => run.runId === owner.runId ? { ...run, report: result.session.lastRun, candidateRevision: result.session.candidate?.revision } : run));
           applyEditorialResult(result, newMessages);
         } catch (err) {
           if (!chatRun.isCurrent() || isAbortError(err)) return;
           setChatError(err instanceof Error ? err.message : 'Agent 暂未完成，请重试。');
         } finally {
-          if (chatRun.isCurrent()) setEditorialProgress('');
+          if (chatRun.isCurrent()) setLoading(false);
         }
         return;
       }
@@ -342,6 +358,7 @@ export default function Generator({ auditOnlyLaunch = false }: { auditOnlyLaunch
     try {
       setLoading(true);
       const owner = editorialState.begin();
+      setRunHistory(current => current.some(run => run.runId === owner.runId) ? current : [...current, { runId: owner.runId, events: [] }]);
       const targetSession = sessionRef.current, writer = persistenceRef.current!;
       const isCurrent = () => chatRun.isCurrent() && owner.isCurrent() && persistenceRef.current === writer && !writer.hasConflict() && sessionRef.current === targetSession;
       const result = await runEditorialAgent({
@@ -349,17 +366,17 @@ export default function Generator({ auditOnlyLaunch = false }: { auditOnlyLaunch
         template: { name: selectedTemplate.name, structureJson: selectedTemplate.structureJson },
         signal: chatRun.signal, isCurrent,
         onCheckpoint: next => { if (isCurrent()) owner.checkpoint(next); },
-        onStep: label => { if (isCurrent()) setEditorialProgress(label); },
         resumeFromStop: true,
       });
       if (!isCurrent()) return;
       owner.checkpoint(result.session);
+      setRunHistory(current => current.map(run => run.runId === owner.runId ? { ...run, report: result.session.lastRun, candidateRevision: result.session.candidate?.revision } : run));
       applyEditorialResult(result, chatMessagesRef.current);
     } catch (err) {
       if (!chatRun.isCurrent() || isAbortError(err)) return;
       setChatError(err instanceof Error ? err.message : 'Agent 暂未完成，请重试。');
     } finally {
-      if (chatRun.isCurrent()) { setEditorialProgress(''); setLoading(false); chatRun.finish(); }
+      if (chatRun.isCurrent()) { setLoading(false); chatRun.finish(); }
     }
   };
 
@@ -382,13 +399,17 @@ export default function Generator({ auditOnlyLaunch = false }: { auditOnlyLaunch
   useEffect(() => {
     if (!snapshot.messages.length && !snapshot.generatedText && !snapshot.editorialSession) return;
     const writer=persistenceRef.current!;
+    setSavePending(true);
     const timer = setTimeout(() => {
       if (confirmationInFlight.current) return;
       writer.save(snapshot)
-        .then(() => setSessions(prev => [
+        .then(() => {
+          if (persistenceRef.current === writer) setSavePending(false);
+          setSessions(prev => [
           { id: session, title: snapshot.generatedTitle || '未命名生成', updatedAt: Date.now() },
           ...prev.filter(item => item.id !== session),
-        ]))
+        ]);
+        })
         .catch(console.error);
     }, AUTO_SAVE_DEBOUNCE_MS);
     return () => clearTimeout(timer);
@@ -406,11 +427,6 @@ export default function Generator({ auditOnlyLaunch = false }: { auditOnlyLaunch
 
   const [chatError, setChatError] = useState<string | null>(null);
   const lastUserInputRef = useRef('');
-  const [mounted, setMounted] = useState(false);
-
-  useEffect(() => {
-    setMounted(true);
-  }, []);
 
   const confirmFinal = async () => {
     if (persistenceConflict || !editorialSession || editorialSession.phase !== 'pending_confirmation' || loading || sessionChanging.current || confirmationInFlight.current) return;
@@ -441,14 +457,26 @@ export default function Generator({ auditOnlyLaunch = false }: { auditOnlyLaunch
   if (editorialSession?.phase==='pending_confirmation' && !loading && !confirming && !persistenceConflict) { try { assertConfirmable(editorialSession); canConfirm=true; } catch { /* specific blockers in sidebar */ } }
   // Legacy fields are only a read-only view of the chosen public version for agent sessions.
   const previewHtml=agentView?.contentHtml ?? generatedHtml;
-  const showPreview = !!previewHtml && previewOpen;
-  useEffect(() => { if (previewHtml) setPreviewOpen(true); }, [previewHtml]);
+  useEffect(() => { if (persistenceConflict) setConflictOpen(true); }, [persistenceConflict]);
+  const showWorkspace = previewOpen;
   useEffect(() => {
-    if (!showPreview) return;
-    const close = (event: KeyboardEvent) => { if (event.key === 'Escape') setPreviewOpen(false); };
+    if (previewHtml && !previewDismissed && window.matchMedia('(min-width: 1024px)').matches) setPreviewOpen(true);
+  }, [previewHtml, previewDismissed]);
+  useEffect(() => {
+    if (auditRecords.length && !previewHtml && !previewOpen && !previewDismissed && window.matchMedia('(min-width: 1024px)').matches) {
+      setPreviewOpen(true);
+      setWorkspaceTab('audit');
+    }
+  }, [auditRecords.length, previewHtml, previewOpen, previewDismissed]);
+  useEffect(() => () => {
+    panelStates.current.set(session, { open: previewOpen, tab: workspaceTab, dismissed: previewDismissed });
+  }, [session, previewOpen, workspaceTab, previewDismissed]);
+  useEffect(() => {
+    if (!showWorkspace) return;
+    const close = (event: KeyboardEvent) => { if (event.key === 'Escape') { setPreviewOpen(false); setPreviewDismissed(true); } };
     document.addEventListener('keydown', close);
     return () => document.removeEventListener('keydown', close);
-  }, [showPreview]);
+  }, [showWorkspace]);
 
   const editorChange = (change:(s:EditorialSession)=>EditorialSession) => {
     const current=editorialState.getCurrent(); if (!current || loading || confirming) return;
@@ -562,81 +590,107 @@ export default function Generator({ auditOnlyLaunch = false }: { auditOnlyLaunch
     catch (error) { showToast('反馈保存失败，请重试', 'error'); throw error; }
   };
 
+  const confirmIntent = (choice: 'audit' | 'write') => {
+    const text = pendingAuditText;
+    intentDecisionRef.current = choice;
+    setPendingAuditText(null);
+    if (choice === 'audit') setAuditOnlyMode(true);
+    if (text) void handleChatSend(text);
+  };
+
   return (
-    <div className={`${isWebApp ? 'min-h-full lg:h-full lg:flex lg:flex-col' : 'flex h-screen flex-col overflow-hidden'} bg-gradient-to-b from-stone-50 to-white transition-opacity duration-500 ${mounted ? 'opacity-100' : 'opacity-0'}`}>
-      {/* 页面标题区域 */}
-      <div className={`max-w-5xl w-full mx-auto shrink-0 px-5 sm:px-8 pt-8 sm:pt-12 pb-6 sm:pb-8 transition-all duration-500 ease-out ${mounted ? 'translate-y-0 opacity-100' : 'translate-y-4 opacity-0'}`}>
-        <div className="flex items-start justify-between">
-          <div>
-            <h1 className="text-3xl font-bold text-stone-900 tracking-tight mb-2">创作 Agent</h1>
-            {auditOnlyMode && <Button className="mt-3" variant="outline" disabled={loading} onClick={continueWriting}>继续写作</Button>}
-            {previewHtml && !previewOpen && <Button className="mt-3" variant="outline" onClick={() => setPreviewOpen(true)}>打开排版预览</Button>}
-            <p className="mt-2 text-sm text-stone-600">按需查工作台素材，写作、审稿和排版后由你确认。检索到的相关片段会发给当前模型。</p>
-            {loading && (
-              <div className="mt-3 flex items-center gap-3 text-sm" role="status">
-                <span className="text-stone-500">{editorialProgress || '正在整理需求'}</span>
-                <button type="button" onClick={stopAllTasks} className="text-red-600 hover:underline">停止生成</button>
-              </div>
-            )}
-          </div>
+    <div className="flex h-full min-h-0 bg-stone-50 text-stone-900">
+      <aside className="hidden w-[232px] shrink-0 border-r border-stone-200 min-[1200px]:flex min-[1440px]:w-[264px]"><SessionNav sessions={sessions} currentId={session} onNew={handleNewSession} onLoad={handleLoadSession} onDelete={id => { void handleDeleteSession(id, { stopPropagation: () => {} } as React.MouseEvent); }} /></aside>
+      <div className="flex min-w-0 flex-1 flex-col">
+        <header className="flex h-12 shrink-0 items-center gap-3 border-b border-stone-100 bg-white px-4 md:h-14">
+          <Button variant="ghost" size="sm" className="min-[1200px]:hidden" aria-label="打开会话导航" onClick={() => setMobileSheet('history')}>菜单</Button>
+          <div className="min-w-0 flex-1"><p className="truncate text-sm font-semibold">{editorialSession?.candidate?.title || generatedTitle || '新创作'}</p><p className="text-xs text-stone-500">{persistenceConflict ? '保存失败' : savePending ? '保存中' : '已保存'}</p></div>
+          {auditOnlyMode && <Button variant="outline" size="sm" disabled={loading} onClick={continueWriting}>继续写作</Button>}
+          <Button variant="outline" size="sm" onClick={() => { setPreviewOpen(true); if (!previewHtml) setWorkspaceTab(auditRecords.length ? 'audit' : 'check'); if (window.innerWidth < 1024) setMobileSheet('workspace'); }}>工作台</Button>
+        </header>
+        <div className="flex min-h-0 flex-1">
+          <main data-testid="conversation" className="min-w-0 flex-1 lg:min-w-[480px]"><ConversationPanel
+            messages={chatMessages}
+            runs={runHistory}
+            session={editorialSession}
+            records={auditRecords}
+            inputValue={chatInput}
+            loading={loading}
+            pipelineLoading={confirming}
+            chatScrollRef={chatScrollRef}
+            chatError={chatError}
+            activeBatch={activeQuestionBatch}
+            notice={questionNotice}
+            onInputChange={setChatInput}
+            onSend={handleChatSend}
+            onStop={stopAllTasks}
+            onRetry={handleChatSend}
+            onPreviewInput={isWebApp ? () => {
+              const text = chatInput.trim();
+              if (!text) return;
+              const draft = text.startsWith('# ') ? text : text.includes('\n') ? '# ' + text : '# 未命名稿件\n' + text;
+              void generateResultFromText(draft);
+            } : undefined}
+            onOpenWorkspace={tab => { setPreviewOpen(true); setWorkspaceTab(tab); if (window.innerWidth < 1024) setMobileSheet('workspace'); }}
+            onStopAction={handleStopAction}
+            onQuestionSubmit={payload => { void handleChatSend(payload); }}
+            onContinueWriting={continueWriting}
+          /></main>
+          {showWorkspace && <aside className="hidden w-[clamp(400px,36vw,440px)] shrink-0 lg:block min-[1200px]:w-[clamp(440px,36vw,480px)] min-[1440px]:w-[clamp(480px,36vw,560px)]"><WorkspacePanel
+            tab={workspaceTab}
+            onTab={setWorkspaceTab}
+            onClose={() => { setPreviewOpen(false); setPreviewDismissed(true); }}
+            session={editorialSession}
+            records={auditRecords}
+            busy={loading || confirming}
+            generatedHtml={previewHtml}
+            editorial={editorial}
+            canConfirm={canConfirm}
+            confirming={confirming}
+            outputLocked={outputLocked}
+            onConfirmFinal={confirmFinal}
+            onCopyHtml={handleCopyHtml}
+            onSaveDraft={handleSaveDraft}
+            onExportWord={handleExportWord}
+            onFeedback={handleAuditFeedback}
+            onWaiveSource={waiveSource}
+            onVerify={verifyCriterion}
+            onResolveDiagnostic={resolveDiagnostic}
+            onSelectOutput={selectedOutput=>editorChange(s=>({...s,selectedOutput,revision:s.revision+1}))}
+            onStopAction={handleStopAction}
+            retryBlockedReason={retryBlockedReason}
+          /></aside>}
         </div>
       </div>
 
-      {persistenceConflict && <div role="alert" className="px-8 text-red-700">保存版本冲突：本地候选仍保留，未覆盖其它编辑的权限或任务决定。<button onClick={()=>void handleLoadSession(session,true)}>放弃本地候选并重新加载最新会话</button></div>}
-      {/* 主内容区域 */}
-      <div className={`max-w-5xl w-full mx-auto pb-6 ${isWebApp ? 'px-5 sm:px-8 lg:flex-1 lg:min-h-0 lg:overflow-hidden' : 'min-h-0 flex-1 overflow-hidden px-8'}`}>
-        {selectedTemplate && (
-          <div className="relative h-[32rem] min-h-0 lg:h-full">
-            <div data-testid="conversation" className={`mx-auto h-full w-full max-w-[74ch] transition-[width,max-width] duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none ${showPreview ? 'lg:w-[calc(100%-28rem)] lg:max-w-none lg:mx-0' : ''}`}>
-              <ChatPanel
-                messages={chatMessages}
-                inputValue={chatInput}
-                loading={loading}
-                pipelineLoading={confirming}
-                showHistory={showHistory}
-                sessions={sessions}
-                currentSessionId={session}
-                chatScrollRef={chatScrollRef}
-                chatError={chatError}
-                onInputChange={setChatInput}
-                onSend={handleChatSend}
-                onNewSession={handleNewSession}
-                onLoadSession={handleLoadSession}
-                onDeleteSession={handleDeleteSession}
-                onToggleHistory={() => setShowHistory((v) => !v)}
-                onRetry={handleChatSend}
-                onPreviewInput={isWebApp ? () => {
-                  const text = chatInput.trim();
-                  if (!text) return;
-                  const draft = text.startsWith('# ') ? text : text.includes('\n') ? '# ' + text : '# 未命名稿件\n' + text;
-                  void generateResultFromText(draft);
-                } : undefined}
-                agentContent={editorialSession ? <AgentStreamPanel session={editorialSession} busy={loading || confirming} canConfirm={canConfirm} retryBlockedReason={retryBlockedReason} records={auditRecords} onFeedback={handleAuditFeedback} onWaiveSource={waiveSource} onVerify={verifyCriterion} onResolveDiagnostic={resolveDiagnostic} onSelectOutput={selectedOutput=>editorChange(s=>({...s,selectedOutput,revision:s.revision+1}))} onStopAction={handleStopAction} /> : undefined}
-                activeBatch={activeQuestionBatch}
-                notice={questionNotice}
-                onQuestionSubmit={payload => { void handleChatSend(payload); }}
-              />
-            </div>
-            <Sheet open={showPreview} onOpenChange={setPreviewOpen} modal={false}>
-              <SheetContent side="right" showCloseButton={false} overlayClassName="lg:hidden" className="w-[min(24rem,calc(100vw-2rem))] p-0 duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none sm:max-w-none">
-                <SheetTitle className="sr-only">排版预览</SheetTitle>
-                <PreviewPanel
-                  editorial={editorial}
-                  editorialSession={editorialSession}
-                  canConfirm={canConfirm}
-                  outputLocked={outputLocked}
-                  onConfirmFinal={confirmFinal}
-                  onClose={() => setPreviewOpen(false)}
-                  generatedHtml={previewHtml}
-                  onCopyHtml={handleCopyHtml}
-                  onSaveDraft={handleSaveDraft}
-                  onExportWord={handleExportWord}
-                />
-              </SheetContent>
-            </Sheet>
-          </div>
-        )}
-      </div>
+      <Sheet open={mobileSheet === 'history'} onOpenChange={open => setMobileSheet(open ? 'history' : null)}>
+        <SheetContent side="left" showCloseButton={false} className="w-[min(88vw,320px)] p-0 duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none">
+          <SheetTitle className="sr-only">会话导航</SheetTitle>
+          <div className="flex h-12 items-center border-b px-3"><Button variant="ghost" size="sm" className="h-11" onClick={() => setMobileSheet(null)}>返回对话</Button></div>
+          <SessionNav sessions={sessions} currentId={session} onNew={handleNewSession} onLoad={id => { setMobileSheet(null); void handleLoadSession(id); }} onDelete={id => { void handleDeleteSession(id, { stopPropagation: () => {} } as React.MouseEvent); }} />
+        </SheetContent>
+      </Sheet>
+      <Sheet open={mobileSheet === 'workspace' && previewOpen} onOpenChange={open => { if (!open) { setPreviewOpen(false); setPreviewDismissed(true); setMobileSheet(null); } }}>
+        <SheetContent side="right" showCloseButton={false} className="h-[100dvh] !w-screen !max-w-none p-0 duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none">
+          <SheetTitle className="sr-only">工作台</SheetTitle>
+          <div className="flex h-12 items-center border-b px-3"><Button variant="ghost" size="sm" className="h-11" onClick={() => { setPreviewOpen(false); setPreviewDismissed(true); setMobileSheet(null); }}>返回对话</Button></div>
+          <div className="h-[calc(100dvh-3rem)]"><WorkspacePanel
+            tab={workspaceTab} onTab={setWorkspaceTab} onClose={() => { setPreviewOpen(false); setPreviewDismissed(true); setMobileSheet(null); }}
+            session={editorialSession} records={auditRecords} busy={loading || confirming} generatedHtml={previewHtml} editorial={editorial}
+            canConfirm={canConfirm} confirming={confirming} outputLocked={outputLocked} onConfirmFinal={confirmFinal}
+            onCopyHtml={handleCopyHtml} onSaveDraft={handleSaveDraft} onExportWord={handleExportWord} onFeedback={handleAuditFeedback}
+            onWaiveSource={waiveSource} onVerify={verifyCriterion} onResolveDiagnostic={resolveDiagnostic}
+            onSelectOutput={selectedOutput=>editorChange(s=>({...s,selectedOutput,revision:s.revision+1}))} onStopAction={handleStopAction} retryBlockedReason={retryBlockedReason}
+          /></div>
+        </SheetContent>
+      </Sheet>
+
+      <AlertDialog open={conflictOpen} onOpenChange={setConflictOpen}>
+        <AlertDialogContent><AlertDialogHeader><AlertDialogTitle>保存版本冲突</AlertDialogTitle><AlertDialogDescription>本地候选仍保留，未覆盖其它编辑的权限或任务决定。只有确认后才能放弃本地候选并重新加载。</AlertDialogDescription></AlertDialogHeader><AlertDialogFooter><AlertDialogCancel>保留本地候选</AlertDialogCancel><AlertDialogAction className="bg-red-700 text-white" onClick={() => { setConflictOpen(false); void handleLoadSession(session, true); }}>放弃本地并重新加载</AlertDialogAction></AlertDialogFooter></AlertDialogContent>
+      </AlertDialog>
+      <AlertDialog open={!!pendingAuditText} onOpenChange={open => { if (!open) setPendingAuditText(null); }}>
+        <AlertDialogContent><AlertDialogHeader><AlertDialogTitle>只审核这篇稿件？</AlertDialogTitle><AlertDialogDescription>Agent 将保留原文，只输出审核报告。选择后继续本流程。</AlertDialogDescription></AlertDialogHeader><AlertDialogFooter><AlertDialogCancel onClick={() => confirmIntent('write')}>继续写作</AlertDialogCancel><AlertDialogAction className="bg-red-700 text-white" onClick={() => confirmIntent('audit')}>只审核，不改原文</AlertDialogAction></AlertDialogFooter></AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }
