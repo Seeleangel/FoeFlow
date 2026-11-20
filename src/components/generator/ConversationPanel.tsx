@@ -8,14 +8,14 @@ import { PromptInput, PromptInputBody, PromptInputSubmit, PromptInputTextarea } 
 import { getDateBasedSuggestions, getCachedSuggestions, prefetchSuggestions } from '@/lib/dateSuggestions';
 import { isWebApp } from '@/lib/platform';
 import type { EditorialSession, ToolResult } from '@/lib/editorialTypes';
-import type { RunReport, AnswerChoice, QuestionBatch, StopAction } from '@/lib/editorialTypesV3';
+import type { RunReport, AnswerChoice, QuestionBatch, StopAction, AgentRunEvent } from '@/lib/editorialTypesV3';
 import type { AuditRecord } from '@/types';
 import type { WorkspaceTab } from './WorkspacePanel';
 import AgentRunCard from './AgentRunCard';
 import { QuestionBatchCard } from './QuestionBatchCard';
 
 interface Message { role: 'user' | 'assistant'; content: string; timestamp: Date; isHistorical?: boolean }
-export interface RunHistoryEntry { runId: string; events: ToolResult[]; report?: RunReport; candidateRevision?: number }
+export interface RunHistoryEntry { runId: string; events: ToolResult[]; report?: RunReport; candidateRevision?: number; timeline?: AgentRunEvent[] }
 interface Props {
   messages: Message[];
   runs: RunHistoryEntry[];
@@ -77,7 +77,7 @@ export default function ConversationPanel({ messages, runs, session, records, in
                   <div className="mb-1.5 flex items-center gap-2 text-xs text-stone-500"><span className="font-medium">{message.role === 'user' ? '我' : 'Agent'}</span><span>{message.timestamp.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}</span></div>
                   <MessageContent className={message.role === 'user' ? 'group-[.is-user]:rounded-[18px] group-[.is-user]:rounded-br-md group-[.is-user]:bg-stone-100 px-4 py-3 text-[15px] leading-6 text-stone-800' : 'text-[15px] leading-7 text-stone-800'}><MessageBody message={message} /></MessageContent>
                 </Message> })),
-                ...runs.map(run => ({ key: run.runId, kind: 'run', order: 1, time: timeValue(run.report?.startedAt), node: <div className="mb-5"><AgentRunCard report={run.report} events={run.events} active={loading && run.runId === latest?.runId} candidateRevision={run.candidateRevision ?? session?.candidate?.revision} onStopAction={onStopAction} retryBlockedReason={loading ? '本轮仍在进行，完成后可操作。' : undefined} /></div> })),
+                ...runs.map(run => ({ key: run.runId, kind: 'run', order: 1, time: timeValue(run.report?.startedAt), node: <div className="mb-5"><AgentRunCard report={run.report} events={run.events} timeline={run.timeline ?? run.report?.timeline} active={loading && run.runId === latest?.runId} candidateRevision={run.candidateRevision ?? session?.candidate?.revision} onStopAction={onStopAction} retryBlockedReason={loading ? '本轮仍在进行，完成后可操作。' : undefined} /></div> })),
                 ...orderedRecords.map((record, index) => ({ key: record.id, kind: 'audit', order: 2, time: record.createdAt, node: <button onClick={() => onOpenWorkspace('audit')} className="mb-4 flex w-full items-center justify-between rounded-lg border border-stone-200 bg-white px-3 py-2 text-left text-sm text-stone-700 hover:border-red-200"><span>审核报告 · 第 {index + 1} 轮 · {record.resultJson.parseStatus === 'failed' ? '解析异常' : `${record.resultJson.issues.length} 条问题`}</span><span className="text-red-700">查看报告</span></button> })),
                 ...runs.filter(run => run.events.some(event => event.tool === 'layout')).map(run => ({ key: 'layout-' + run.runId, kind: 'layout', order: 3, time: timeValue(run.report?.endedAt), node: layoutMilestone(run) })),
                 ...(!runs.some(run => run.events.some(event => event.tool === 'layout')) && session?.layout ? [{ key: 'layout-current', kind: 'layout', order: 3, time: Number.MAX_SAFE_INTEGER, node: layoutMilestone() }] : []),

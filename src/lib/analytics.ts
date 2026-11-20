@@ -4,6 +4,7 @@ import { hashText, stableJson } from './editorialTypes';
 import { EDITORIAL_STAGE_PROMPTS } from './editorialPrompts';
 import { DEFAULT_PROMPTS } from './promptStorage';
 import type { RunReport } from './editorialTypesV3';
+import type { ToolResult } from './editorialTypes';
 
 export const APP_VERSION = '0.1.1';
 const APP_SESSION_ID = crypto.randomUUID();
@@ -79,14 +80,15 @@ export interface AgentRunRow {
   report_json: string;
 }
 
-function promptHashes(): string {
+function promptHashes(toolSchemas?: Record<string, unknown>): string {
   return JSON.stringify({
     ...Object.fromEntries(Object.entries(EDITORIAL_STAGE_PROMPTS).map(([stage, prompt]) => [stage, hashText(prompt)])),
     auditTemplate: hashText(DEFAULT_PROMPTS.auditPrompt),
+    ...(toolSchemas ? { toolSchemas: hashText(stableJson(toolSchemas)) } : {}),
   });
 }
 
-export async function startAgentRun(input: { runId: string; sessionId: string; startedAt: number; inputHash: string; candidateHash: string | null; trigger: string }): Promise<void> {
+export async function startAgentRun(input: { runId: string; sessionId: string; startedAt: number; inputHash: string; candidateHash: string | null; trigger: string; toolSchemas?: Record<string, unknown> }): Promise<void> {
   const db = await getDb();
   await db.execute(
     `INSERT INTO agent_runs (
@@ -94,16 +96,18 @@ export async function startAgentRun(input: { runId: string; sessionId: string; s
       prompt_hashes_json, models_json, contract_version, app_version, total_tokens, latency_ms, write_count, gate_block_count, rework_round, report_json
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [input.runId, input.sessionId, input.startedAt, null, 'needs_editor', input.trigger, null, input.inputHash, input.candidateHash,
-      promptHashes(), '[]', 'v3', APP_VERSION, 0, 0, 0, 0, 0, ''],
+      promptHashes(input.toolSchemas), '[]', 'v3', APP_VERSION, 0, 0, 0, 0, 0, ''],
     { table: 'agent_runs', ids: [input.runId], deleted: false },  );
 }
 
-export async function finishAgentRun(report: RunReport, input: { inputHash: string; candidateHash: string | null; gateBlockCount: number; trigger: string }): Promise<void> {
+export async function finishAgentRun(report: RunReport, input: { inputHash: string; candidateHash: string | null; gateBlockCount: number; trigger: string; toolSchemas?: Record<string, unknown> }): Promise<void> {
   const modelNames = [...new Set(report.modelCalls.flatMap(call => [call.modelName, call.responseModelName].filter((name): name is string => !!name)))];
   const tokens = report.modelCalls.reduce((sum, call) => sum + (call.usage?.totalTokens ?? 0), 0);
   const measuredLatency = report.modelCalls.reduce((sum, call) => sum + (call.latencyMs ?? 0), 0);
   const latency = measuredLatency || Math.max(0, Date.parse(report.endedAt) - Date.parse(report.startedAt));
-  const writeCount = report.modelCalls.filter(call => call.stage === 'write' && call.result === 'ok').length;
+  const writeCount = report.timeline
+    ? report.timeline.filter(event => event.type === 'tool.end' && (event.payload as { result?: ToolResult }).result?.tool === 'write' && (event.payload as { result?: ToolResult }).result?.status === 'progress' && (event.payload as { result?: ToolResult }).result?.code === 'candidate_updated').length
+    : report.modelCalls.filter(call => call.stage === 'write' && call.result === 'ok').length;
   const db = await getDb();
   await db.execute(
     `UPDATE agent_runs SET
@@ -111,7 +115,7 @@ export async function finishAgentRun(report: RunReport, input: { inputHash: stri
       contract_version = ?, app_version = ?, total_tokens = ?, latency_ms = ?, write_count = ?, gate_block_count = ?, rework_round = ?, report_json = ?
     WHERE run_id = ?`,
     [Date.parse(report.endedAt), report.outcome, input.trigger, report.stop?.code ?? null, input.inputHash, input.candidateHash,
-      promptHashes(), JSON.stringify(modelNames), 'v3', APP_VERSION, tokens, latency, writeCount, input.gateBlockCount,
+      promptHashes(input.toolSchemas), JSON.stringify(modelNames), 'v3', APP_VERSION, tokens, latency, writeCount, input.gateBlockCount,
       Math.max(0, writeCount - 1), stableJson(report), report.runId],
     { table: 'agent_runs', ids: [report.runId], deleted: false },
   );

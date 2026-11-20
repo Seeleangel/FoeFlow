@@ -6,7 +6,7 @@ import type { StreamToolCall, StreamChatResult } from '@/lib/streamChat';
 import { CollapsibleTrigger } from '@/components/ui/collapsible';
 import { Tool, ToolContent } from '@/components/ai-elements/tool';
 import { AlertCircle, CheckCircle2, ChevronDown, Clock3, Loader2, Search, FileText, ScanText, LayoutList, HelpCircle, Send, Wrench } from 'lucide-react';
-import type { RunReport } from '@/lib/editorialTypesV3';
+import type { RunReport, AgentRunEvent } from '@/lib/editorialTypesV3';
 import type { ToolResult } from '@/lib/editorialTypes';
 import { EditorialFailureCard } from './EditorialFailureCard';
 import type { StopAction } from '@/lib/editorialTypesV3';
@@ -30,8 +30,24 @@ function Step({ event, index }: { event: ToolResult; index: number }) {
   );
 }
 
+function TimelineSteps({ events }: { events: AgentRunEvent[] }) {
+  return <ol className="divide-y divide-stone-100">{events.filter(event => event.type !== 'run.end').map(event => {
+    if (event.type === 'text.delta') {
+      const payload = event.payload as { text?: string; status?: string };
+      return payload.text ? <li key={event.seq} className="py-2 text-sm leading-6 text-stone-800"><span className="mr-2 text-xs text-stone-500">回复</span><span className="whitespace-pre-wrap">{payload.text}</span>{payload.status === 'streaming' && <Loader2 className="ml-1 inline h-3 w-3 animate-spin motion-reduce:animate-none" />}</li> : null;
+    }
+    if (event.type === 'tool.start') {
+      const { call } = event.payload as { call: { name: string; arguments: string } };
+      return <li key={event.seq} className="py-2 text-sm"><div className="flex items-center gap-2"><Wrench className="h-4 w-4 text-stone-500" /><span className="font-medium">{LABELS[call.name] ?? call.name}</span><span className="text-stone-500">调用</span></div><details className="mt-1 text-xs text-stone-500"><summary className="cursor-pointer">调用参数</summary><code className="whitespace-pre-wrap break-words">{call.arguments}</code></details></li>;
+    }
+    const { result } = event.payload as { result: { tool: string; status: string; code: string } };
+    return <li key={event.seq} className="py-2 text-sm"><div className="flex items-center gap-2"><CheckCircle2 className={`h-4 w-4 ${result.status === 'progress' ? 'text-green-700' : 'text-amber-700'}`} /><span className="font-medium">{LABELS[result.tool] ?? result.tool}</span><span className={result.status === 'progress' ? 'text-stone-500' : 'text-amber-700'}>{result.status === 'progress' ? '已完成' : '未执行'}</span></div><p className="mt-0.5 text-xs text-stone-500">{result.code.replace(/_/g, ' ')}</p></li>;
+  })}</ol>;
+}
+
 interface Props {
   report?: RunReport;
+  timeline?: AgentRunEvent[];
   events: ToolResult[];
   active: boolean;
   candidateRevision?: number;
@@ -44,7 +60,7 @@ interface Props {
   onStreamStop?: () => void;
 }
 
-export default function AgentRunCard({ report, events, active, candidateRevision, onStopAction, retryBlockedReason, streamingText, streamToolCalls = [], streamInterrupted, onStreamRetry, onStreamStop }: Props) {
+export default function AgentRunCard({ report, timeline, events, active, candidateRevision, onStopAction, retryBlockedReason, streamingText, streamToolCalls = [], streamInterrupted, onStreamRetry, onStreamStop }: Props) {
   const [open, setOpen] = useState(active);
   const userToggled = useRef(false);
   const wasActive = useRef(active);
@@ -71,7 +87,7 @@ export default function AgentRunCard({ report, events, active, candidateRevision
         </CollapsibleTrigger>
         <ToolContent className="motion-reduce:animate-none">
           <div className="border-t border-stone-100 px-3 pb-2" aria-live="polite">
-            {events.length || streamToolCalls.length ? <ul className="divide-y divide-stone-100">{events.map((event, index) => <Step key={`${event.tool}-${index}`} event={event} index={index} />)}{streamToolCalls.map(call => <li key={call.index} className="flex items-start gap-2 py-2 text-sm"><Wrench className="mt-0.5 h-4 w-4 shrink-0 text-stone-500" /><div className="min-w-0 flex-1"><div className="flex flex-wrap items-center gap-2"><span className="font-medium text-stone-800">{call.name || '工具调用'}</span><span className={call.status === 'invalid' ? 'text-red-700' : 'text-stone-500'}>{call.status === 'streaming' ? '流式传入' : call.status === 'ready' ? '已完成' : '参数异常'}</span></div><details className="mt-1 text-xs text-stone-500"><summary className="cursor-pointer">技术详情</summary><code className="mt-1 block whitespace-pre-wrap break-words">{call.arguments || '等待参数片段'}</code></details></div></li>)}</ul> : <p className="py-3 text-sm text-stone-500">{report?.stop ? '任务在首个工具步骤前停止' : '等待首个实际步骤'}</p>}
+            {timeline ? <TimelineSteps events={timeline} /> : events.length || streamToolCalls.length ? <ul className="divide-y divide-stone-100">{events.map((event, index) => <Step key={`${event.tool}-${index}`} event={event} index={index} />)}{streamToolCalls.map(call => <li key={call.index} className="flex items-start gap-2 py-2 text-sm"><Wrench className="mt-0.5 h-4 w-4 shrink-0 text-stone-500" /><div className="min-w-0 flex-1"><div className="flex flex-wrap items-center gap-2"><span className="font-medium text-stone-800">{call.name || '工具调用'}</span><span className={call.status === 'invalid' ? 'text-red-700' : 'text-stone-500'}>{call.status === 'streaming' ? '流式传入' : call.status === 'ready' ? '已完成' : '参数异常'}</span></div><details className="mt-1 text-xs text-stone-500"><summary className="cursor-pointer">技术详情</summary><code className="mt-1 block whitespace-pre-wrap break-words">{call.arguments || '等待参数片段'}</code></details></div></li>)}</ul> : <p className="py-3 text-sm text-stone-500">{report?.stop ? '任务在首个工具步骤前停止' : '等待首个实际步骤'}</p>}
           </div>
         </ToolContent>
       </Tool>

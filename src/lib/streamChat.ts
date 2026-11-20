@@ -5,11 +5,12 @@ export interface StreamToolDefinition { type: 'function'; function: { name: stri
 export interface StreamToolCall { index: number; id: string; name: string; arguments: string; parsedArguments?: unknown; status: 'streaming' | 'ready' | 'invalid' }
 export type StreamEvent = { type: 'text'; text: string } | { type: 'tool_calls'; toolCalls: StreamToolCall[] } | { type: 'finish'; finishReason: string | null };
 export interface StreamChatRequest {
-  messages: { role: 'system' | 'user' | 'assistant'; content: string }[];
+  messages: { role: 'system' | 'user' | 'assistant' | 'tool'; content: string }[];
   tools?: StreamToolDefinition[]; tool_choice: 'auto'; stream: true; callId?: string; attempt?: number;
   onEvent?: (events: StreamEvent[]) => void;
   onModelCall?: (record: ModelCallRecord) => void;
   executeTool?: (call: StreamToolCall) => Promise<unknown> | unknown;
+  repairToolCall?: (call: StreamToolCall) => Promise<string> | string;
   fetchImpl?: typeof fetch; endpoint?: string;
 }
 export interface StreamChatResult {
@@ -113,14 +114,24 @@ export async function streamChat(request: StreamChatRequest, signal: AbortSignal
   }
   if (signal.aborted) interrupted = 'aborted';
   const toolCalls = toolSnapshot();
+  const validateCall = (call: StreamToolCall): boolean => {
+    const definition = request.tools?.find(tool => tool.function.name === call.name);
+    try {
+      call.parsedArguments = call.arguments.trim() ? JSON.parse(call.arguments) : {};
+      if (!validSchema(definition?.function.parameters, call.parsedArguments)) return false;
+      call.status = 'ready'; return true;
+    } catch { return false; }
+  };
   if (!interrupted) {
     for (const call of toolCalls) {
-      const definition = request.tools?.find(tool => tool.function.name === call.name);
-      try {
-        call.parsedArguments = call.arguments.trim() ? JSON.parse(call.arguments) : {};
-        if (!validSchema(definition?.function.parameters, call.parsedArguments)) throw new Error('invalid_tool_arguments');
-        call.status = 'ready';
-      } catch { call.status = 'invalid'; interrupted = 'invalid_tool_arguments'; }
+      if (validateCall(call)) continue;
+      call.status = 'streaming';
+      const repaired = await (request.repairToolCall ?? (async invalid => {
+        const correction = await streamChat({ messages: [...request.messages, { role: 'system', content: '工具参数不符合 Schema。只返回修正后的完整 arguments JSON，不要解释。' }, { role: 'user', content: invalid.arguments }], tool_choice: 'auto', stream: true, callId: invalid.id + ':repair', fetchImpl: request.fetchImpl, endpoint: request.endpoint }, signal);
+        return correction.text;
+      }))(call);
+      call.arguments = repaired;
+      if (!validateCall(call)) { call.status = 'invalid'; interrupted = 'invalid_tool_arguments'; }
     }
     if (!interrupted) for (const call of toolCalls) await request.executeTool?.(call);
   }

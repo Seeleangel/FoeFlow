@@ -64,6 +64,13 @@ export interface StopRecord {
   fields?: StopFields; actions: StopAction[]; traceId: string; preserved: StopPreserved;
 }
 
+export interface AgentMessage {
+  id: Id; sessionId: Id; runId: Id; turn: number; role: 'assistant' | 'user' | 'tool'; content: string;
+  toolCalls?: { index: number; id: string; name: string; arguments: string }[]; toolCallId?: Id;
+  status: 'streaming' | 'done' | 'interrupted' | 'error';
+}
+export interface AgentRunEvent { seq: number; type: 'text.delta' | 'tool.start' | 'tool.end' | 'run.end'; payload: unknown }
+
 export type ModelCallResult = 'ok' | 'transport_error' | 'syntax_error' | 'schema_error' | 'semantic_error';
 export interface ModelCallMetadata {
   usage?: AuditUsage | null; latencyMs?: number; modelName?: string; responseModelName?: string | null;
@@ -78,6 +85,8 @@ export type RunOutcomeV3 = 'needs_editor' | 'ready' | 'stopped' | 'cancelled';
 export interface RunReport {
   runId: Id; startedAt: string; endedAt: string; outcome: RunOutcomeV3;
   stop?: StopRecord; modelCalls: ModelCallRecord[]; agentDiagnostics: Diagnostic[];
+  timeline?: AgentRunEvent[];
+  writeMetricVersion?: 'tool_result_v1';
 }
 
 /** `Diagnostic` keeps the existing runtime shape; the session field is renamed by design §8.1. */

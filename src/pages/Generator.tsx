@@ -15,6 +15,8 @@ import { resolveEditorDiagnostic } from '@/lib/editorialFacts';
 import { applyEditorTaskPatch } from '@/lib/editorialTask';
 import { editorialStopExplanation } from '@/lib/editorialStatus';
 import { runEditorialAgent, type EditorialHandoff } from '@/lib/editorialAgent';
+import { runAgentLoop } from '@/lib/agentLoop';
+import { getAgentRuntimeMode } from '@/lib/agentRuntimeMode';
 import { Button } from '@/components/ui/button';
 import { isAbortError } from '@/lib/agentRuntime';
 import { getAllTemplates } from '@/lib/libraryStorage';
@@ -257,6 +259,7 @@ export default function Generator({ auditOnlyLaunch = false }: { auditOnlyLaunch
       setEditorial({ status: 'pending', notes: [], sources: [] });
     }
     const content = result.type === 'question' ? formatQuestionBubble(result.question) : result.session.mode === 'audit_only' && result.type === 'draft' ? '审核完成，原文未修改。请查看审核报告。' : editorialStopExplanation(result.session);
+    if (getAgentRuntimeMode() === 'loop' && result.type !== 'question') { setChatMessages(baseMessages); return; }
     if (result.session.lastRun?.stop) setChatMessages(baseMessages);
     else setChatMessages([...baseMessages, { role: 'assistant', content, timestamp: new Date() }]);
   };
@@ -316,7 +319,7 @@ export default function Generator({ auditOnlyLaunch = false }: { auditOnlyLaunch
           if (auditOnly && owner.session.mode !== 'audit_only') prepareAuditOnlySession(owner.session, text);
           const targetSession = sessionRef.current,writer=persistenceRef.current!;
           const isCurrent = () => chatRun.isCurrent() && owner.isCurrent() && persistenceRef.current===writer && !writer.hasConflict() && sessionRef.current === targetSession;
-          const result = await runEditorialAgent({
+          const result = await (getAgentRuntimeMode() === 'loop' ? runAgentLoop : runEditorialAgent)({
             session: owner.session, runId: owner.runId, workflow: 'authoring',
             template: { name: selectedTemplate.name, structureJson: selectedTemplate.structureJson },
             signal: chatRun.signal, isCurrent,
@@ -357,7 +360,7 @@ export default function Generator({ auditOnlyLaunch = false }: { auditOnlyLaunch
       setRunHistory(current => current.some(run => run.runId === owner.runId) ? current : [...current, { runId: owner.runId, events: [] }]);
       const targetSession = sessionRef.current, writer = persistenceRef.current!;
       const isCurrent = () => chatRun.isCurrent() && owner.isCurrent() && persistenceRef.current === writer && !writer.hasConflict() && sessionRef.current === targetSession;
-      const result = await runEditorialAgent({
+      const result = await (getAgentRuntimeMode() === 'loop' ? runAgentLoop : runEditorialAgent)({
         session: owner.session, runId: owner.runId, workflow: 'authoring',
         template: { name: selectedTemplate.name, structureJson: selectedTemplate.structureJson },
         signal: chatRun.signal, isCurrent,
@@ -441,7 +444,7 @@ export default function Generator({ auditOnlyLaunch = false }: { auditOnlyLaunch
         },
       } : undefined;
       let deliveryHadHigh = false;
-      const result = await runEditorialAgent({
+      const result = await (getAgentRuntimeMode() === 'loop' ? runAgentLoop : runEditorialAgent)({
         session: owner.session, runId: owner.runId, workflow: 'delivery', auditSeed,
         ...(choice.waive ? { auditWaiver: { reason: '编辑明确选择人工豁免高危审核问题，并继续确认交付。' } } : {}),
         template: { name: selectedTemplate.name, structureJson: selectedTemplate.structureJson },
@@ -468,7 +471,7 @@ export default function Generator({ auditOnlyLaunch = false }: { auditOnlyLaunch
         }
       } else {
         const high = deliveryHadHigh;
-        setChatMessages(messages => [...messages, { role: 'assistant', content: high ? '审核发现高危问题。请选择「让 Agent 修复」或「我仍要确认（人工豁免）」。' : editorialStopExplanation(result.session), timestamp: new Date() }]);
+        if (getAgentRuntimeMode() !== 'loop') setChatMessages(messages => [...messages, { role: 'assistant', content: high ? '审核发现高危问题。请选择「让 Agent 修复」或「我仍要确认（人工豁免）」。' : editorialStopExplanation(result.session), timestamp: new Date() }]);
       }
     } catch { showToast('成稿确认未保存或版本已变化，请重试。', 'error'); }
     finally { confirmationInFlight.current = false; setConfirming(false); setLoading(false); chatRun.finish(); }

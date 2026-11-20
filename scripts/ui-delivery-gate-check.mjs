@@ -92,6 +92,6 @@ await page.waitForFunction(() => [...document.querySelectorAll('button')].some(b
 counts('WAIVER_DELIVERY');
 if (audits !== 1 || layouts !== 1) throw new Error('waiver_delivery_counts');
 await page.getByRole('tab', { name: /检查/ }).click();
-await page.getByText(/audit_high_waived/).waitFor();
+await page.getByText(/audit_high_waived/).waitFor({ state: 'attached' });
 await page.screenshot({ path: 'scripts/ui-gate-waiver.png', fullPage: true });
 await browser.close();

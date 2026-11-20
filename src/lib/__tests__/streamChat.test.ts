@@ -55,9 +55,23 @@ describe('streamChat SSE adapter', () => {
     expect(second.text).toBe('complete'); expect(records).toHaveLength(1);
   });
 
-  it('rejects invalid tool JSON Schema at completion and never executes it', async () => {
+  it('repairs invalid tool arguments once before executing', async () => {
     const executeTool = vi.fn();
-    const result = await streamChat({ messages, tools, tool_choice: 'auto', stream: true, fetchImpl: async () => response(['data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"bad","function":{"name":"search_event","arguments":"{\\"query\\":1}"}}]}}]}\n\n', 'data: [DONE]\n\n']), executeTool }, new AbortController().signal);
+    const fetchMock = vi.fn()
+      .mockImplementationOnce(async () => response(['data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"repair","function":{"name":"search_event","arguments":"{\\"query\\":1}"}}]}}]}\n\n', 'data: [DONE]\n\n']))
+      .mockImplementationOnce(async () => response(['data: {"choices":[{"delta":{"content":"{\\"query\\":\\"春季\\"}"}}]}\n\n', 'data: [DONE]\n\n']));
+    const result = await streamChat({ messages, tools, tool_choice: 'auto', stream: true, fetchImpl: fetchMock as unknown as typeof fetch, executeTool }, new AbortController().signal);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(result.interrupted).toBeUndefined();
+    expect(result.toolCalls[0]).toMatchObject({ status: 'ready', parsedArguments: { query: '春季' } });
+    expect(executeTool).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects invalid tool JSON Schema after one failed repair and never executes it', async () => {
+    const executeTool = vi.fn();
+    const fetchMock = vi.fn(async () => response(['data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"bad","function":{"name":"search_event","arguments":"{\\"query\\":1}"}}]}}]}\n\n', 'data: [DONE]\n\n']));
+    const result = await streamChat({ messages, tools, tool_choice: 'auto', stream: true, fetchImpl: fetchMock as unknown as typeof fetch, executeTool }, new AbortController().signal);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(result.interrupted).toBe('invalid_tool_arguments');
     expect(result.toolCalls[0].status).toBe('invalid'); expect(executeTool).not.toHaveBeenCalled();
   });
