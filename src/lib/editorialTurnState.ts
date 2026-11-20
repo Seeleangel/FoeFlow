@@ -170,7 +170,7 @@ function applyAnswerClaims(s: EditorialSession, projection: EditorTurnProjection
   const decided = new Set(projection.decisions.map(decision => decision.gapId));
   // Confirmation choices are answered by the selected option, not by a claim grounded
   // in the message text; they must not be reported as rejected answers.
-  const rejected = (answer: AnswerRecord) => answer.choice === 'supply' && answer.method !== 'confirmation' && !decided.has(answer.gapId);
+  const rejected = (answer: AnswerRecord) => answer.choice === 'supply' && answer.method !== 'confirmation' && answerOptionLabel(s, answer) !== '用工作台已有素材' && !decided.has(answer.gapId);
   if (!claims.length) {
     return { session: s, claimByGap, rejectedGaps: projection.answers.filter(rejected).map(answer => answer.gapId) };
   }

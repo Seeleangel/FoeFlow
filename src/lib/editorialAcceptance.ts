@@ -35,6 +35,11 @@ function permissionSubjectStatus(s: EditorialSession, criterionId: string, subje
   return permissionAllows(s, subjectId, use) ? { status: 'pass', detail: '授权已确认。' } : { status: 'fail', detail: '缺少必要授权。' };
 }
 
+export function hasConsumedLibraryFacts(s: EditorialSession, claims = resolveFacts(s).claims): boolean {
+  const consumed = new Set(s.readReceipts.flatMap(receipt => receipt.evidenceIds));
+  return claims.some(claim => claim.epistemic === 'supported' && claim.visibility === 'public' && claim.refs.some(ref => consumed.has(ref.evidenceId) && s.evidence.find(evidence => evidence.id === ref.evidenceId)?.kind === 'library'));
+}
+
 /** The final renderer must preserve every block's visible text; position checks use actual p elements. */
 function renderedBlocks(s: EditorialSession, layout: LayoutStamp): { first?: string; valid: boolean } {
   if (!s.candidate || layout.contentHash !== s.candidate.contentHash || layout.htmlHash !== hashText(layout.html) || typeof DOMParser === 'undefined') return { valid: false };
@@ -133,7 +138,7 @@ export function validateAcceptance(s: EditorialSession, layout?: LayoutStamp): G
   // Requirements are independently enforced; unrecognised detail cannot close another selector.
   for (const requirement of s.task.requirements) {
     const omitted = s.task.permittedOmissions.some(o => o.requirementId === requirement.id && validRefs(s, o.refs));
-    const supplied = result.claims.some(c => c.epistemic === 'supported' && c.visibility === 'public' && selectorsEquivalent(s, c.selector, requirement.selector));
+    const supplied = requirement.id === 'intake:facts' ? hasConsumedLibraryFacts(s, result.claims) : result.claims.some(c => c.epistemic === 'supported' && c.visibility === 'public' && selectorsEquivalent(s, c.selector, requirement.selector));
     // Step 2: an explicit defer decision passes the gate but stays visible in the check detail.
     const gap = s.gaps.find(item => item.requirementId === requirement.id);
     const deferred = !!gap && (s.gapDecisions ?? []).some(decision => decision.gapId === gap.id && decision.kind === 'defer');

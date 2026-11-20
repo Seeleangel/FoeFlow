@@ -7,7 +7,7 @@ import { taskContractValid } from './editorialContract';
 import { deriveGaps, buildQuestion, buildIntakeQuestion } from './editorialGaps';
 import { buildWriterContext, parseDraftArtifact } from './editorialDocument';
 import { makePublicDocument, renderPublicDocument } from './editorialOutput';
-import { validateAcceptance, sourceRequirementSatisfied, sourceWaiver } from './editorialAcceptance';
+import { validateAcceptance, sourceRequirementSatisfied, sourceWaiver, hasConsumedLibraryFacts } from './editorialAcceptance';
 import { applyToolEvents, startEditorialRun } from './editorialState';
 import { applyEditorTurn, ensureQuestionState, activeBatch, latestUnprocessedEditorMessage, questionProjection, sessionAsTurnView } from './editorialTurnState';
 import { processEditorTurn, validateAnswerMappings, type AnswerMappingResult } from './editorialTurnProcessor';
@@ -329,6 +329,18 @@ export async function runEditorialController(options: ControllerOptions): Promis
     closeRun('needs_editor');
     return { type: 'draft', session: s, artifact: s.candidate, handoff: { status: 'pending' } };
   };
+  const libraryAnswer = () => [...(s.answers ?? [])].reverse().find(answer => {
+    if (!answer.optionId) return false;
+    return (s.questionBatches ?? []).flatMap(batch => batch.items).find(item => item.gapId === answer.gapId)?.options?.find(option => option.id === answer.optionId)?.label === '用工作台已有素材';
+  });
+  const reopenLibraryQuestion = (): EditorialOutcome => {
+    const answer = libraryAnswer(), batch = answer && (s.questionBatches ?? []).find(candidate => candidate.id === answer.batchId);
+    if (!batch) return stop('source_unavailable');
+    s.questionBatches = (s.questionBatches ?? []).map(candidate => candidate.id === batch.id ? { ...candidate, status: 'active' as const } : candidate);
+    s.activeBatchId = batch.id; s.phase = 'waiting_input';
+    closeRun('needs_editor');
+    return { type: 'question', session: s, question: questionProjection(batch), notice: '工作台没有相关内容。请补充事实素材，或明确选择允许虚构。' };
+  };
   const stop = (code: string, failed = false, failure?: FailureDescriptor): EditorialOutcome => {
     updateGaps(); const outstanding = activeBatch(s);
     if (!failed && outstanding) { closeRun('needs_editor'); return { type: 'question', session: s, question: questionProjection(outstanding) }; }
@@ -619,7 +631,20 @@ export async function runEditorialController(options: ControllerOptions): Promis
     }
     updateGaps(); fingerprints.add(qualityFingerprint(s)); let previousQuality=qualityMarks(s);
     while (used.decisions < config.decisions) {
-      guard(); const done = options.workflow === 'authoring' ? finishAuthoring() : finish(); if (done) return done;
+      guard();
+      if (options.workflow === 'authoring' && libraryAnswer() && !hasConsumedLibraryFacts(s)) {
+        const found = await cache.search(s.task.objective || '活动事实', signal);
+        options.onToolResult?.({ tool: 'search', status: found.status, code: found.sources.length ? 'search_completed' : 'search_empty', changedIds: [], events: [], allowedNext: availableActions(), diagnostics: [] });
+        const descriptor = found.sources[0];
+        if (descriptor) {
+          const load = await readSourceDocument(s, descriptor.documentId, signal, sources);
+          if (load.events.length) { s = applyToolEvents(s, load.events); for (const event of load.events) { guard(); options.onEvent?.(event); } guard(); options.onCheckpoint?.(structuredClone(s)); }
+          guard(); options.onToolResult?.(load);
+          if (load.loadedSources?.length) await consume(load.loadedSources);
+        }
+        if (!hasConsumedLibraryFacts(s)) return reopenLibraryQuestion();
+      }
+      const done = options.workflow === 'authoring' ? finishAuthoring() : finish(); if (done) return done;
       if ((auditGate.pending || auditGate.issues.length) && remaining().modelCalls <= 0) return stop(auditGate.pending ? 'audit_parse_failed' : 'audit_unresolved');
       if (auditAttempts >= maxAuditAttempts && (auditGate.pending || auditGate.issues.length)) return stop(auditGate.pending ? 'audit_parse_failed' : 'audit_unresolved');
       let action: ToolAction | undefined;
@@ -799,14 +824,14 @@ export async function runEditorialController(options: ControllerOptions): Promis
       const ready = options.workflow === 'authoring' ? finishAuthoring() : finish(); if (ready) return ready;
       if (stalls >= Math.max(1, config.maxNoProgress)) {
         if (s.candidate && !openGaps(s).length) {
-          if (!s.review || !sameInputKey(s.review.inputKey, currentInputKey(s))) await review();
-          if (s.candidate && (!s.layout || s.layout.contentHash !== s.candidate.contentHash)) await layout();
+          if (options.workflow !== 'authoring' && (!s.review || !sameInputKey(s.review.inputKey, currentInputKey(s)))) await review();
+          if (options.workflow !== 'authoring' && s.candidate && (!s.layout || s.layout.contentHash !== s.candidate.contentHash)) await layout();
           const ready = options.workflow === 'authoring' ? finishAuthoring() : finish(); if (ready) return ready;
         }
         return stop('no_progress');
       }
     }
-    if (s.candidate && !s.review && used.modelCalls < config.modelCalls) { await review(); const ready = finish(); if (ready) return ready; }
+    if (options.workflow !== 'authoring' && s.candidate && !s.review && used.modelCalls < config.modelCalls) { await review(); const ready = finish(); if (ready) return ready; }
     return stop('decision_budget_exhausted');
   } catch (error) {
     if (options.signal.aborted || options.isCurrent && !options.isCurrent()) throw new DOMException('任务已停止', 'AbortError');

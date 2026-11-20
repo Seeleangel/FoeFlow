@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
 import { runEditorialController, type EditorialModelPort } from '../editorialController';
+import type { SourcePort } from '../editorialSources';
 import { hashText, type AuditToolResult, type EditorialSession } from '../editorialTypes';
 import { parseDraftArtifact } from '../editorialDocument';
 import { uiReady } from './editorialUiFixture';
@@ -121,4 +122,82 @@ it('explicit human waiver is recorded and skips repeated audit before delivery',
   expect(waived.session.lastRun?.agentDiagnostics.some(item => item.code === 'audit_high_waived')).toBe(true);
   expect(stages.filter(stage => stage === 'audit')).toHaveLength(1);
   expect(stages.filter(stage => stage === 'layout')).toHaveLength(1);
+});
+
+it('authoring no-progress fallback never runs review or layout', async () => {
+  const stages: string[] = [];
+  const model: EditorialModelPort = async request => {
+    stages.push(request.stage);
+    if (request.stage === 'preflight') return { content: JSON.stringify({ factPatch: {} }) };
+    if (request.stage === 'decide') return { content: JSON.stringify({ tool: 'submit' }) };
+    throw new Error('unexpected_' + request.stage);
+  };
+  const session = candidateSession();
+  const intent = '先审一下';
+  session.evidence.push({ id: 'audit-intent', revision: 1, text: intent, contentHash: hashText(intent), kind: 'editor_message', provenance: {}, context: { scenario: 'real' } });
+  const outcome = await runEditorialController({ session, model, signal: signal(), workflow: 'authoring' });
+  expect(outcome.type).toBe('incomplete');
+  expect(stages).not.toContain('review'); expect(stages).not.toContain('layout');
+});
+
+async function clarificationWithOptions() {
+  const model: EditorialModelPort = async request => {
+    if (request.stage === 'preflight') return { content: JSON.stringify({ factPatch: {} }) };
+    if (request.stage === 'decide') return { content: JSON.stringify({ tool: 'ask', gapIds: (request.data.gaps as { id: string }[]).map(gap => gap.id) }) };
+    throw new Error('unexpected_' + request.stage);
+  };
+  const outcome = await runEditorialController({ session: bareSession(), model, signal: signal(), workflow: 'authoring', runId: 'library-gate' });
+  if (outcome.type !== 'question') throw new Error('clarification_expected');
+  return outcome;
+}
+function withLibraryChoice(session: EditorialSession): EditorialSession {
+  const batch = session.questionBatches!.find(item => item.status === 'active')!;
+  const facts = batch.items.find(item => item.options?.some(option => option.label === '用工作台已有素材'))!;
+  const audience = batch.items.find(item => item.subject === '目标读者与使用场景')!;
+  const option = facts.options!.find(item => item.label === '用工作台已有素材')!;
+  const text = '[卡片提交记录]\n目标读者与使用场景：教师，公众号阅读\n事实素材：用工作台已有素材';
+  session.evidence.push({ id: 'library-reply', revision: 1, text, contentHash: hashText(text), kind: 'editor_message', provenance: { messageId: 'library-reply', replyToBatchId: batch.id, slots: [{ gapId: audience.gapId, value: '教师，公众号阅读' }, { gapId: facts.gapId, optionId: option.id, choice: 'supply' }] }, context: { scenario: 'real' } });
+  return session;
+}
+
+it('empty library returns to clarification without a receipt or write', async () => {
+  const first = await clarificationWithOptions();
+  const sources: SourcePort = { search: async () => [], read: async () => { throw new Error('must_not_read'); } };
+  const stages: string[] = [];
+  const model: EditorialModelPort = async request => {
+    stages.push(request.stage);
+    if (request.stage === 'decide') return { content: JSON.stringify({ tool: 'write', instructions: '尝试绕过', repairCriterionIds: [] }) };
+    if (request.stage === 'write') return { content: JSON.stringify({ title: '不应生成', bodyMarkdown: '不应生成' }) };
+    throw new Error('unexpected_' + request.stage);
+  };
+  const outcome = await runEditorialController({ session: withLibraryChoice(first.session), model, sources, signal: signal(), workflow: 'authoring', runId: 'library-empty' });
+  expect(outcome.type).toBe('question');
+  if (outcome.type === 'question') expect(outcome.notice).toContain('工作台没有相关内容');
+  expect(outcome.session.activeBatchId).toBeDefined();
+  expect(outcome.session.readReceipts).toHaveLength(0);
+  expect(stages).not.toContain('write');
+});
+
+it('library material requires real read and consumption before writing', async () => {
+  const first = await clarificationWithOptions();
+  const text = '活动时间12月1日，地点知行楼。';
+  const sources: SourcePort = {
+    search: async () => [{ documentId: 'doc1', title: '春季读书会安排' }],
+    read: async id => id === 'doc1' ? { documentId: id, title: '春季读书会安排', text, complete: true } : undefined,
+  };
+  const model: EditorialModelPort = async request => {
+    if (request.stage === 'extract') {
+      const evidenceId = 'source-' + hashText('doc1').slice(0, 24);
+      const refs = [{ evidenceId, revision: 1, start: 0, end: text.length, quote: text }];
+      return { content: JSON.stringify({ factPatch: { scopes: [{ id: 'event', kind: 'event', label: '读书会', anchors: refs, qualifiers: [], identity: 'aligned' }], claims: [{ id: 'lib-fact', selector: { scopeId: 'event', predicate: 'time' }, value: '12月1日', refs, epistemic: 'supported', visibility: 'public', statusBasis: refs }] } }) };
+    }
+    if (request.stage === 'decide') return { content: JSON.stringify({ tool: 'write', instructions: '使用已读素材', repairCriterionIds: [] }) };
+    if (request.stage === 'write') return { content: JSON.stringify({ title: '春季读书会', bodyMarkdown: '活动于12月1日在知行楼举行。' }) };
+    throw new Error('unexpected_' + request.stage);
+  };
+  const outcome = await runEditorialController({ session: withLibraryChoice(first.session), model, sources, signal: signal(), workflow: 'authoring', runId: 'library-ready' });
+  expect(outcome.type).toBe('draft');
+  expect(outcome.session.readReceipts).toHaveLength(1);
+  expect(outcome.session.readReceipts[0].documentId).toBe('doc1');
+  expect(outcome.session.claims.some(claim => claim.id === 'lib-fact' && claim.epistemic === 'supported')).toBe(true);
 });

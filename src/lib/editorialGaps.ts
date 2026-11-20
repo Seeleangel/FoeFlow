@@ -1,6 +1,6 @@
 import { hashText, stableJson, type EditorialSession, type Gap, type QuestionBatch, type EvidenceRef } from './editorialTypes';
 import { resolveFacts, selectorsEquivalent, selectorKey, permissionAllows, validRefs } from './editorialFacts';
-import { sourceRequirementSatisfied, sourceWaiver, validateAcceptance } from './editorialAcceptance';
+import { sourceRequirementSatisfied, sourceWaiver, validateAcceptance, hasConsumedLibraryFacts } from './editorialAcceptance';
 import { applyEditorTaskPatch } from './editorialTask';
 import { PERMISSION_CHANNEL_LABEL, PERMISSION_IDENTITY_LABEL, PERMISSION_USE_LABEL, RULE_KIND_LABEL } from './editorialDisplay';
 export function latestEditorMessageId(s: EditorialSession): string | undefined { return s.evidence.filter(e => e.kind === 'editor_message').slice(-1)[0]?.provenance.messageId; }
@@ -20,7 +20,7 @@ export function deriveGaps(s: EditorialSession): Gap[] {
       add({ id: 'requirement-without-dependency-' + hashText(requirement.id).slice(0,24), requirementId: 'requirement_without_dependency', selector: requirement.selector, kind: 'plan_ambiguity', gapClass: 'internal', askable: false, label: '要求缺少依赖：' + requirement.label, reason: '每条 requirement 必须说明它服务于哪条 criterion/段落/读者动作', state: 'open', blocking: false, alternatives: [], resolutionClaimIds: [] });
       continue;
     }
-    const claims = result.claims.filter(c => selectorsEquivalent(s, c.selector, requirement.selector) && c.epistemic === 'supported' && c.visibility === 'public');
+    const claims = requirement.id === 'intake:facts' && hasConsumedLibraryFacts(s, result.claims) ? result.claims.filter(claim => claim.epistemic === 'supported' && claim.visibility === 'public') : result.claims.filter(c => selectorsEquivalent(s, c.selector, requirement.selector) && c.epistemic === 'supported' && c.visibility === 'public');
     const conflict = result.conflicts.find(g => selectorsEquivalent(s, g.selector, requirement.selector));
     const omitted = s.task.permittedOmissions.some(o => o.requirementId === requirement.id && validRefs(s, o.refs) && o.refs.every(ref => s.evidence.find(e => e.id === ref.evidenceId)?.kind === 'editor_message'));
     add({ id: 'gap-' + hashText(requirement.id + selectorKey(requirement.selector)).slice(0,24), requirementId: requirement.id, selector: requirement.selector, kind: conflict?.kind ?? 'missing', gapClass: 'fact', askable: requirement.askable !== false, whyNeeded: requirement.whyNeeded, label: requirement.label, reason: requirement.whyNeeded, state: omitted ? 'waived' : claims.length && !conflict ? 'resolved' : 'open', blocking: requirement.necessity === 'blocking' && requirement.askable !== false, alternatives: conflict?.alternatives ?? (requirement.id === 'intake:facts' ? ['我补充', '用工作台已有素材', '允许虚构'].map((label, index) => ({ id: 'intake-fact-' + index, label, refs: requirement.refs })) : requirement.resolution === 'omit_or_replace' ? [{ id: 'wait', label: '等待补充或授权', refs: [] }, { id: 'replace', label: '由编辑选择已授权替代素材', refs: [] }, { id: 'omit', label: '由编辑明确省略该项', refs: [] }] : []), resolutionClaimIds: claims.map(c => c.id) });
@@ -92,7 +92,11 @@ export function deriveGaps(s: EditorialSession): Gap[] {
   const closed = new Set<string>();
   const confirmedChoice = new Set((s.answers ?? []).filter(answer => answer.method === 'confirmation' && answer.choice).map(answer => answer.gapId));
   for (const decision of s.gapDecisions ?? []) if (decision.kind !== 'supply' || confirmedChoice.has(decision.gapId)) closed.add(decision.gapId);
-  for (const answer of s.answers ?? []) if (answer.choice && (answer.choice !== 'supply' || answer.method === 'confirmation')) closed.add(answer.gapId);
+  const libraryOptionGapIds = new Set((s.answers ?? []).filter(answer => {
+    if (!answer.optionId) return false;
+    return (s.questionBatches ?? []).flatMap(batch => batch.items).find(item => item.gapId === answer.gapId)?.options?.find(option => option.id === answer.optionId)?.label === '用工作台已有素材';
+  }).map(answer => answer.gapId));
+  for (const answer of s.answers ?? []) if (answer.choice && !libraryOptionGapIds.has(answer.gapId) && (answer.choice !== 'supply' || answer.method === 'confirmation')) closed.add(answer.gapId);
   return [...new Map(gaps.map(g => [g.id, closed.has(g.id) && g.state !== 'resolved' ? { ...g, state: 'waived' as const } : g])).values()];
 }
 
