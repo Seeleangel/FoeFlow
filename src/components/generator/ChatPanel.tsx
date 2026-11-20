@@ -1,11 +1,12 @@
 import { isWebApp } from '@/lib/platform';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { Sparkles, User, Send, History, Plus, X } from 'lucide-react';
 import TypewriterText from '@/components/TypewriterText';
 import { getDateBasedSuggestions, getCachedSuggestions, prefetchSuggestions } from '@/lib/dateSuggestions';
 import { QuestionBatchCard } from './QuestionBatchCard';
+import { ScrollArea } from '@/components/ui/scroll-area';
 import type { AnswerChoice, QuestionBatch } from '@/lib/editorialTypesV3';
 
 interface ChatMessage {
@@ -36,6 +37,7 @@ interface ChatPanelProps {
   activeBatch?: QuestionBatch;
   onQuestionSubmit?: (payload: { batchId: string; slots: { gapId: string; optionId?: string; value?: string; choice?: AnswerChoice }[]; text: string; bubbleText?: string }) => void;
   notice?: string;
+  agentContent?: ReactNode;
 }
 
 function formatTime(date: Date) {
@@ -47,7 +49,7 @@ export default function ChatPanel({
   showHistory, sessions, currentSessionId, chatScrollRef,
   chatError, onInputChange, onSend, onNewSession, onLoadSession,
   onDeleteSession, onToggleHistory, onRetry,
-  onPreviewInput, activeBatch, onQuestionSubmit, notice,
+  onPreviewInput, activeBatch, onQuestionSubmit, notice, agentContent,
 }: ChatPanelProps) {
   const historyRef = useRef<HTMLDivElement>(null);
 
@@ -138,7 +140,8 @@ export default function ChatPanel({
       </div>
 
       {/* Messages */}
-      <div ref={chatScrollRef} className="min-h-0 flex-1 space-y-4 overflow-y-auto bg-white/50 p-5">
+      <ScrollArea viewportRef={chatScrollRef} className="min-h-0 flex-1 bg-white/50">
+        <div className="space-y-4 p-5">
         {messages.length === 0 ? (
           <div className="text-center py-16">
             <div className="w-20 h-20 rounded-2xl bg-gradient-to-br from-brand-100 to-brand-50 flex items-center justify-center mx-auto mb-6 shadow-md animate-pulse-slow">
@@ -182,6 +185,7 @@ export default function ChatPanel({
                 </div>
               </div>
             ))}
+            {agentContent}
             {loading && (
               <div className="flex gap-3 flex-row animate-fade-in-up">
                 <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-brand-100 to-brand-50 flex items-center justify-center flex-shrink-0 shadow-sm">
@@ -202,7 +206,8 @@ export default function ChatPanel({
             )}
           </>
         )}
-      </div>
+        </div>
+      </ScrollArea>
 
       {/* AI 操作错误提示 */}
       {chatError && (

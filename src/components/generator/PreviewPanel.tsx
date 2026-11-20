@@ -1,12 +1,8 @@
-import { EditorialStatusPanel } from './EditorialStatusPanel';
 import type { EditorialSession } from '@/lib/editorialTypes';
-import type { StopAction } from '@/lib/editorialTypesV3';
 import { isWebApp } from '@/lib/platform';
 import { safeArticleHtml } from '@/lib/safeArticleHtml';
 import type { EditorialHandoff } from '@/lib/editorialAgent';
-import type { AuditRecord } from '@/types';
-import AuditReportCard from '@/components/AuditReportCard';
-import { FileText, Copy, Download, CheckCircle2 } from 'lucide-react';
+import { FileText, Copy, Download, CheckCircle2, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 
 interface PreviewPanelProps {
@@ -14,33 +10,21 @@ interface PreviewPanelProps {
   generatedTitle?: string;
   editorial?: EditorialHandoff;
   editorialSession?: EditorialSession;
-  onWaiveSource?: (id: string) => void;
-  onVerify?: (id: string) => void;
-  onResolveDiagnostic?: (owner: string) => void;
-  onSelectOutput?: (output: 'candidate' | 'committed' | 'legacy') => void;
-  editorialBusy?: boolean;
   canConfirm: boolean;
   outputLocked: boolean;
   onConfirmFinal: () => void;
-  onStopAction: (action: StopAction) => void;
-  retryBlockedReason?: string;
-  auditRecords?: AuditRecord[];
-  onAuditFeedback?: (recordId: string, feedback: AuditRecord['feedback']) => Promise<void>;
+  onClose?: () => void;
   onCopyHtml: () => void;
   onSaveDraft: () => void;
   onExportWord: () => void;
 }
 
 export default function PreviewPanel({
-  generatedHtml, editorial, editorialSession, onWaiveSource, onVerify, onResolveDiagnostic, onSelectOutput,
-  editorialBusy, canConfirm, outputLocked, onConfirmFinal, onStopAction, retryBlockedReason, auditRecords, onAuditFeedback,
+  generatedHtml, editorial, editorialSession, canConfirm, outputLocked, onConfirmFinal, onClose,
   onCopyHtml, onSaveDraft, onExportWord,
 }: PreviewPanelProps) {
   return (
     <div className="h-full overflow-y-auto">
-      {editorialSession && <EditorialStatusPanel session={editorialSession} onWaiveSource={onWaiveSource} onVerify={onVerify} onResolveDiagnostic={onResolveDiagnostic} onSelectOutput={onSelectOutput} onStopAction={onStopAction} retryBlockedReason={retryBlockedReason} canConfirm={canConfirm} disabled={editorialBusy} />}
-      {editorialSession && <AuditReportCard records={auditRecords ?? []} busy={!!editorialBusy} onFeedback={onAuditFeedback ?? (async () => {})} />}
-
       {generatedHtml && (
         <div className="border border-stone-200 rounded-2xl bg-white shadow-lg shadow-stone-100/50 overflow-hidden">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-stone-100 bg-gradient-to-r from-stone-50/50 to-white px-7 py-5">
@@ -53,6 +37,7 @@ export default function PreviewPanel({
               {editorialSession?.layout?.fallbackReason && <span className="rounded-full border border-amber-300 bg-amber-50 px-2 py-0.5 text-xs font-normal text-amber-800">自由排版失败，已回退模板（{editorialSession.layout.fallbackReason === 'invalid_layout' ? 'HTML 未通过校验' : '模型调用失败'}）</span>}
               {!!editorialSession?.layout?.repairCount && !editorialSession.layout.fallbackReason && <span className="rounded-full border border-stone-300 bg-stone-50 px-2 py-0.5 text-xs font-normal text-stone-600">HTML 自动修复 {editorialSession.layout.repairCount} 处</span>}
             </div>
+            {onClose && <button type="button" aria-label="关闭排版预览" onClick={onClose} className="rounded-md p-2 text-stone-500 hover:bg-stone-100 hover:text-stone-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400"><X className="h-4 w-4" /></button>}
           </div>
           <div className="space-y-6 p-4 sm:p-7">
             {editorial && !editorialSession && (

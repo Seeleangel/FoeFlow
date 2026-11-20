@@ -31,6 +31,8 @@ import { getAllAuditRecords, updateAuditFeedback } from '@/lib/auditStorage';
 import { classifyAuditOnlyIntent, prepareAuditOnlySession } from '@/lib/editorialAuditOnly';
 import { showToast } from '@/components/ui/toaster';
 import ChatPanel from '@/components/generator/ChatPanel';
+import AgentStreamPanel from '@/components/generator/AgentStreamPanel';
+import { Sheet, SheetContent, SheetTitle } from '@/components/ui/sheet';
 import PreviewPanel from '@/components/generator/PreviewPanel';
 import {
   loadGeneratorSession,
@@ -51,6 +53,7 @@ interface ChatMessage {
 export default function Generator({ auditOnlyLaunch = false }: { auditOnlyLaunch?: boolean }) {
   const [auditOnlyMode, setAuditOnlyMode] = useState(auditOnlyLaunch);
   const [auditRecords, setAuditRecords] = useState<AuditRecord[]>([]);
+  const [previewOpen, setPreviewOpen] = useState(false);
   const [templates, setTemplates] = useState<StyleTemplate[]>([]);
   const [selectedId, setSelectedId] = useState<string>('');
   // 仅保留创作 Agent 模式
@@ -438,6 +441,14 @@ export default function Generator({ auditOnlyLaunch = false }: { auditOnlyLaunch
   if (editorialSession?.phase==='pending_confirmation' && !loading && !confirming && !persistenceConflict) { try { assertConfirmable(editorialSession); canConfirm=true; } catch { /* specific blockers in sidebar */ } }
   // Legacy fields are only a read-only view of the chosen public version for agent sessions.
   const previewHtml=agentView?.contentHtml ?? generatedHtml;
+  const showPreview = !!previewHtml && previewOpen;
+  useEffect(() => { if (previewHtml) setPreviewOpen(true); }, [previewHtml]);
+  useEffect(() => {
+    if (!showPreview) return;
+    const close = (event: KeyboardEvent) => { if (event.key === 'Escape') setPreviewOpen(false); };
+    document.addEventListener('keydown', close);
+    return () => document.removeEventListener('keydown', close);
+  }, [showPreview]);
 
   const editorChange = (change:(s:EditorialSession)=>EditorialSession) => {
     const current=editorialState.getCurrent(); if (!current || loading || confirming) return;
@@ -559,6 +570,7 @@ export default function Generator({ auditOnlyLaunch = false }: { auditOnlyLaunch
           <div>
             <h1 className="text-3xl font-bold text-stone-900 tracking-tight mb-2">创作 Agent</h1>
             {auditOnlyMode && <Button className="mt-3" variant="outline" disabled={loading} onClick={continueWriting}>继续写作</Button>}
+            {previewHtml && !previewOpen && <Button className="mt-3" variant="outline" onClick={() => setPreviewOpen(true)}>打开排版预览</Button>}
             <p className="mt-2 text-sm text-stone-600">按需查工作台素材，写作、审稿和排版后由你确认。检索到的相关片段会发给当前模型。</p>
             {loading && (
               <div className="mt-3 flex items-center gap-3 text-sm" role="status">
@@ -574,8 +586,8 @@ export default function Generator({ auditOnlyLaunch = false }: { auditOnlyLaunch
       {/* 主内容区域 */}
       <div className={`max-w-5xl w-full mx-auto pb-6 ${isWebApp ? 'px-5 sm:px-8 lg:flex-1 lg:min-h-0 lg:overflow-hidden' : 'min-h-0 flex-1 overflow-hidden px-8'}`}>
         {selectedTemplate && (
-          <div className={`grid gap-6 ${isWebApp ? 'grid-cols-1 lg:grid-cols-2 lg:h-full' : 'grid-cols-2 h-full'}`}>
-            <div className={isWebApp ? "h-[28rem] min-h-0 min-w-0 lg:h-full overflow-hidden" : "h-full min-h-0 overflow-hidden"}>
+          <div className="relative h-[32rem] min-h-0 lg:h-full">
+            <div data-testid="conversation" className={`mx-auto h-full w-full max-w-[74ch] transition-[width,max-width] duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none ${showPreview ? 'lg:w-[calc(100%-28rem)] lg:max-w-none lg:mx-0' : ''}`}>
               <ChatPanel
                 messages={chatMessages}
                 inputValue={chatInput}
@@ -599,31 +611,29 @@ export default function Generator({ auditOnlyLaunch = false }: { auditOnlyLaunch
                   const draft = text.startsWith('# ') ? text : text.includes('\n') ? '# ' + text : '# 未命名稿件\n' + text;
                   void generateResultFromText(draft);
                 } : undefined}
+                agentContent={editorialSession ? <AgentStreamPanel session={editorialSession} busy={loading || confirming} canConfirm={canConfirm} retryBlockedReason={retryBlockedReason} records={auditRecords} onFeedback={handleAuditFeedback} onWaiveSource={waiveSource} onVerify={verifyCriterion} onResolveDiagnostic={resolveDiagnostic} onSelectOutput={selectedOutput=>editorChange(s=>({...s,selectedOutput,revision:s.revision+1}))} onStopAction={handleStopAction} /> : undefined}
                 activeBatch={activeQuestionBatch}
                 notice={questionNotice}
                 onQuestionSubmit={payload => { void handleChatSend(payload); }}
               />
             </div>
-            <PreviewPanel
-              editorial={editorial}
-              editorialSession={editorialSession}
-              onWaiveSource={waiveSource}
-              onVerify={verifyCriterion}
-              onResolveDiagnostic={resolveDiagnostic}
-              onSelectOutput={selectedOutput=>editorChange(s=>({...s,selectedOutput,revision:s.revision+1}))}
-              editorialBusy={loading || confirming}
-              canConfirm={canConfirm}
-              outputLocked={outputLocked}
-              onConfirmFinal={confirmFinal}
-              onStopAction={handleStopAction}
-              retryBlockedReason={retryBlockedReason}
-              auditRecords={auditRecords}
-              onAuditFeedback={handleAuditFeedback}
-              generatedHtml={previewHtml}
-              onCopyHtml={handleCopyHtml}
-              onSaveDraft={handleSaveDraft}
-              onExportWord={handleExportWord}
-            />
+            <Sheet open={showPreview} onOpenChange={setPreviewOpen} modal={false}>
+              <SheetContent side="right" showCloseButton={false} overlayClassName="lg:hidden" className="w-[min(24rem,calc(100vw-2rem))] p-0 duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none sm:max-w-none">
+                <SheetTitle className="sr-only">排版预览</SheetTitle>
+                <PreviewPanel
+                  editorial={editorial}
+                  editorialSession={editorialSession}
+                  canConfirm={canConfirm}
+                  outputLocked={outputLocked}
+                  onConfirmFinal={confirmFinal}
+                  onClose={() => setPreviewOpen(false)}
+                  generatedHtml={previewHtml}
+                  onCopyHtml={handleCopyHtml}
+                  onSaveDraft={handleSaveDraft}
+                  onExportWord={handleExportWord}
+                />
+              </SheetContent>
+            </Sheet>
           </div>
         )}
       </div>
