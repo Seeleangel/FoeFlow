@@ -30,6 +30,59 @@ test('model proxy requires session and fixed upstream, then enforces account rat
   assert.deepEqual(await limited.json(), { error: 'slow_down' });
 });
 
+test('model proxy streams SSE with buffering disabled and aborts upstream on client disconnect', async (t) => {
+  const folder = mkdtempSync(join(tmpdir(), 'foeflow-model-stream-'));
+  let upstreamSignal;
+  const server = createMailServer({
+    dbPath: join(folder, 'mail.sqlite'), key: randomBytes(32), origin: 'https://foeflow.test', modelApiKey: 'server-only',
+    modelFetch: async (_url, options) => {
+      upstreamSignal = options.signal;
+      return new Response(new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"content":"hello"}}]}\n\n'));
+          controller.enqueue(new TextEncoder().encode('data: [DONE]\n\n'));
+          controller.close();
+        },
+      }), { status: 200 });
+    },
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => { await new Promise(resolve => server.close(resolve)); rmSync(folder, { recursive: true, force: true }); });
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const register = await fetch(base + '/foeflow/mail/register', { method: 'POST', headers: { Origin: 'https://foeflow.test', 'Content-Type': 'application/json' }, body: JSON.stringify({ username: 'stream-user', password: 'fixture-password-only' }) });
+  const cookie = register.headers.getSetCookie()[0].split(';')[0];
+  const response = await fetch(base + '/foeflow/model/chat/completions', { method: 'POST', headers: { Origin: 'https://foeflow.test', 'Content-Type': 'application/json', Cookie: cookie }, body: '{}' });
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('content-type'), 'text/event-stream');
+  assert.equal(response.headers.get('x-accel-buffering'), 'no');
+  assert.match(await response.text(), /hello/);
+});
+
+test('model proxy forwards client cancellation to the upstream request', async (t) => {
+  const folder = mkdtempSync(join(tmpdir(), 'foeflow-model-abort-'));
+  let upstreamSignal;
+  const server = createMailServer({
+    dbPath: join(folder, 'mail.sqlite'), key: randomBytes(32), origin: 'https://foeflow.test', modelApiKey: 'server-only',
+    modelFetch: async (_url, options) => {
+      upstreamSignal = options.signal;
+      return new Response(new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"content":"partial"}}]}\n\n')); } }), { status: 200 });
+    },
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => { await new Promise(resolve => server.close(resolve)); rmSync(folder, { recursive: true, force: true }); });
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const register = await fetch(base + '/foeflow/mail/register', { method: 'POST', headers: { Origin: 'https://foeflow.test', 'Content-Type': 'application/json' }, body: JSON.stringify({ username: 'abort-user', password: 'fixture-password-only' }) });
+  const cookie = register.headers.getSetCookie()[0].split(';')[0];
+  const controller = new AbortController();
+  const response = await fetch(base + '/foeflow/model/chat/completions', { method: 'POST', headers: { Origin: 'https://foeflow.test', 'Content-Type': 'application/json', Cookie: cookie }, body: '{}', signal: controller.signal });
+  const reader = response.body.getReader();
+  await reader.read();
+  controller.abort();
+  await reader.cancel().catch(() => {});
+  for (let index = 0; index < 20 && !upstreamSignal.aborted; index++) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(upstreamSignal.aborted, true);
+});
+
 test('model proxy hides upstream error bodies', async (t) => {
   const folder = mkdtempSync(join(tmpdir(), 'foeflow-model-error-'));
   const server = createMailServer({ dbPath: join(folder, 'mail.sqlite'), key: randomBytes(32), origin: 'https://foeflow.test', modelApiKey: 'server-only', modelFetch: async () => new Response('SECRET-UPSTREAM-DETAIL', { status: 503 }) });

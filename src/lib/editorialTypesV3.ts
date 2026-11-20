@@ -67,6 +67,8 @@ export interface StopRecord {
 export type ModelCallResult = 'ok' | 'transport_error' | 'syntax_error' | 'schema_error' | 'semantic_error';
 export interface ModelCallMetadata {
   usage?: AuditUsage | null; latencyMs?: number; modelName?: string; responseModelName?: string | null;
+  firstTokenMs?: number; protocol?: 'sse' | 'json'; finishReason?: string | null;
+  interrupted?: 'aborted' | 'network_error' | 'invalid_tool_arguments';
 }
 export interface ModelCallRecord extends ModelCallMetadata {
   callId: Id; stage: string; attempt: number; contractVersion: string; startedAt: string; endedAt: string;

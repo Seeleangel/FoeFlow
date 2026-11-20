@@ -1,6 +1,7 @@
 import { createServer } from 'node:http';
 import { randomBytes } from 'node:crypto';
 import { readFileSync, realpathSync } from 'node:fs';
+import { Readable } from 'node:stream';
 import { finished } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 import { digest, hashPassword, openMailbox, openStore, passwordMatches, sealMailbox, SESSION_SECONDS } from './store.mjs';
@@ -364,15 +365,23 @@ export function createMailServer({ dbPath, key, origin, fetchMail = fetchInbox16
         takeRate('model:account:' + account.id, 20, 60_000);
         takeRate('model:ip:' + ip, 60, 60_000);
         const body = await jsonBody(req, 20 * 1024 * 1024);
+        const upstreamController = new AbortController();
         const upstream = await modelFetch('https://chat.ecnu.edu.cn/open/api/v1/' + action, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${modelApiKey}` },
-          body: JSON.stringify(body),
+          body: JSON.stringify(body), signal: upstreamController.signal,
         });
-        if (upstream.status < 200 || upstream.status >= 300) return reply(upstream.status, { error: 'model_upstream_error' });
-        const text = await upstream.text();
-        res.writeHead(upstream.status);
-        return res.end(text);
+        if (upstream.status < 200 || upstream.status >= 300) { upstreamController.abort(); return reply(upstream.status, { error: 'model_upstream_error' }); }
+        res.writeHead(upstream.status, { 'Content-Type': 'text/event-stream', 'X-Accel-Buffering': 'no', 'Cache-Control': 'no-cache' });
+        if (!upstream.body) { upstreamController.abort(); return res.end(); }
+        const stream = Readable.fromWeb(upstream.body);
+        const disconnect = () => { upstreamController.abort(); stream.destroy(); };
+        req.once('aborted', disconnect);
+        res.once('close', disconnect);
+        stream.on('error', disconnect);
+        stream.pipe(res);
+        await finished(res);
+        return;
       }
       fail(404, 'not_found');
     } catch (err) {

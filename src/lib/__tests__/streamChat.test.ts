@@ -1,0 +1,64 @@
+import { describe, expect, it, vi } from 'vitest';
+import { streamChat, type StreamEvent } from '../streamChat';
+import type { ModelCallRecord } from '../editorialTypesV3';
+
+function response(chunks: string[], failAfter = false) {
+  return new Response(new ReadableStream<Uint8Array>({
+    async start(controller) {
+      const encoder = new TextEncoder();
+      for (const chunk of chunks) { controller.enqueue(encoder.encode(chunk)); await new Promise(resolve => setTimeout(resolve, 1)); }
+      if (failAfter) controller.error(new Error('disconnect')); else controller.close();
+    },
+  }), { status: 200 });
+}
+const messages = [{ role: 'user' as const, content: 'test' }];
+const tools = [{ type: 'function' as const, function: { name: 'search_event', parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'], additionalProperties: false } } }];
+
+describe('streamChat SSE adapter', () => {
+  it('sends tools in the same request and executes only after fragmented arguments finish', async () => {
+    const chunks = [
+      'data: {"choices":[{"delta":{"content":"你好"}}]}\n\n',
+      'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_","function":{"name":"search_","arguments":"{\\"query\\":\\"春"}}]}}]}\n\n',
+      'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"1","function":{"name":"event","arguments":"季\\"}"}}]}}]}\n\n',
+      'data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}\n\n',
+      'data: [DONE]\n\n',
+    ];
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => response(chunks));
+    const fetchImpl = fetchMock as unknown as typeof fetch;
+    const executeTool = vi.fn(), events: StreamEvent[] = [];
+    const result = await streamChat({ messages, tools, tool_choice: 'auto', stream: true, callId: 'fragment', fetchImpl, executeTool, onEvent: batch => events.push(...batch) }, new AbortController().signal);
+    const body = JSON.parse(String(fetchMock.mock.calls[0][1]?.body));
+    expect(body.tools).toEqual(tools); expect(body.stream).toBe(true);
+    expect(result.text).toBe('你好');
+    expect(result.toolCalls[0]).toMatchObject({ id: 'call_1', name: 'search_event', status: 'ready', parsedArguments: { query: '春季' } });
+    expect(executeTool).toHaveBeenCalledTimes(1);
+    expect(result.usage).toBeNull(); expect(result.finishReason).toBe('tool_calls');
+    expect(events.some(event => event.type === 'text')).toBe(true);
+  });
+
+  it('preserves partial text on abort and records the interrupted call', async () => {
+    const controller = new AbortController(), records: ModelCallRecord[] = [];
+    const chunks = ['data: {"choices":[{"delta":{"content":"partial"}}]}\n\n', 'data: {"choices":[{"delta":{"content":"later"}}]}\n\n'];
+    const pending = streamChat({ messages, tool_choice: 'auto', stream: true, callId: 'abort', fetchImpl: async () => response(chunks), onModelCall: record => records.push(record) }, controller.signal);
+    controller.abort();
+    const result = await pending;
+    expect(result.interrupted).toBe('aborted'); expect(records).toHaveLength(1);
+    expect(records[0]).toMatchObject({ callId: 'abort', protocol: 'sse', result: 'transport_error', usage: null });
+  });
+
+  it('keeps a network fragment and retries with the same callId without duplicate writes', async () => {
+    const records: ModelCallRecord[] = [];
+    const request = { messages, tool_choice: 'auto' as const, stream: true as const, callId: 'retry', onModelCall: (record: (typeof records)[number]) => records.push(record) };
+    const first = await streamChat({ ...request, fetchImpl: async () => response(['data: {"choices":[{"delta":{"content":"part"}}]}\n\n'], true) }, new AbortController().signal);
+    expect(first.interrupted).toBe('network_error'); expect(first.text).toBe('part');
+    const second = await streamChat({ ...request, attempt: 2, fetchImpl: async () => response(['data: {"choices":[{"delta":{"content":"complete"}}]}\n\n', 'data: [DONE]\n\n']) }, new AbortController().signal);
+    expect(second.text).toBe('complete'); expect(records).toHaveLength(1);
+  });
+
+  it('rejects invalid tool JSON Schema at completion and never executes it', async () => {
+    const executeTool = vi.fn();
+    const result = await streamChat({ messages, tools, tool_choice: 'auto', stream: true, fetchImpl: async () => response(['data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"bad","function":{"name":"search_event","arguments":"{\\"query\\":1}"}}]}}]}\n\n', 'data: [DONE]\n\n']), executeTool }, new AbortController().signal);
+    expect(result.interrupted).toBe('invalid_tool_arguments');
+    expect(result.toolCalls[0].status).toBe('invalid'); expect(executeTool).not.toHaveBeenCalled();
+  });
+});
