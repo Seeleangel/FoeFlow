@@ -111,6 +111,7 @@ export interface WriterContext {
   repairTargets: {id:string;category:string;detail:string;span?:{blockId:string;start:number;end:number};rule?:CriterionRule}[];
   assetSlots: { assetId: string; slotId: string; state: 'omitted' | 'placeholder' | 'included' }[];
   auditIssues?: AuditToolIssue[];
+  fictionAllowed?: boolean;
 }
 /** All writer strings are bounded and scrubbed of known restricted values and note-channel text. */
 export function writerSafeProjection<T>(s:EditorialSession,value:T):T {
@@ -131,7 +132,8 @@ export function buildWriterContext(s: EditorialSession, repairCriterionIds: stri
   for(const diagnostic of validatePublicArtifact(s))repairs.push({id:'diagnostic:'+diagnostic.code,category:'public_projection',detail:diagnostic.message.slice(0,2000)});
   for(const check of validateAcceptance(s).checks)if(check.status!=='pass')repairs.push({id:check.criterionId,category:'acceptance',detail:check.detail.slice(0,2000)});
   if(options.invalidArtifact)repairs.push({id:'invalid_artifact',category:'format',detail:'Return only title, bodyMarkdown and optional editorialNotes/assets, with a nonempty public article. Do not output claimLinks; the system links claims to blocks from the body. Extra fields or invalid markup are not accepted.'});
-  return writerSafeProjection(s, { objective: containsProtectedText(s, s.task.objective) ? 'Prepare the public article using the approved claims and constraints.' : s.task.objective,
+  return writerSafeProjection(s, { fictionAllowed: (s.gapDecisions ?? []).some(decision => decision.kind === 'proceed' && decision.note === '编辑明确允许虚构事实素材') || undefined,
+    objective: containsProtectedText(s, s.task.objective) ? 'Prepare the public article using the approved claims and constraints.' : s.task.objective,
     intents: [...s.task.intents], claims: claims.map(c => ({ id: c.id, selector: { scopeId:c.selector.scopeId, predicate:c.selector.predicate, ...(c.selector.metric?{metric:structuredClone(c.selector.metric)}:{}), ...(c.selector.cardinality?{cardinality:c.selector.cardinality}:{}) }, value: c.value, evidenceIds: [...new Set(c.refs.map(r => r.evidenceId))] })),
     constraints: s.task.criteria.map(c => ({ id: c.id, kind: c.rule.kind, rule: c.rule.kind === 'semantic' && containsProtectedText(s, c.rule.instruction) ? { kind: 'semantic', instruction: 'Follow the public task constraints without disclosing restricted material.' } : structuredClone(c.rule), relatedIds: c.rule.kind === 'include_facts' || c.rule.kind === 'exclude_claims' ? [...c.rule.factIds] : c.rule.kind === 'permission' ? [...c.rule.subjectIds] : [] })),
     currentDraft: current, instructions:options.instructions?.slice(0,2000), repairTargets:repairs.slice(0,48), repairCriterionIds:[...new Set([...repairCriterionIds,...repairs.map(r=>r.id)])].slice(0,64), assetSlots: s.candidate?.assets.map(a => ({ assetId: a.assetId, slotId: a.slotId, state: a.state })) ?? [], ...(options.auditIssues?.length ? { auditIssues: options.auditIssues } : {}) });

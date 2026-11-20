@@ -19,6 +19,7 @@ import { parseAuditResult } from './auditParser';
 import { DEFAULT_PROMPTS } from './promptStorage';
 import { createFreeLayoutStamp } from './freeLayout';
 import { startAgentRun, finishAgentRun } from './analytics';
+import { applyRequirementGate } from './editorialRequirementsGate';
 import { saveAuditRecord } from './auditStorage';
 import { AUDIT_RULE_IDS, type AuditRecord } from '@/types';
 import { DEFAULT_RUN_BUDGET, RunBudgetSchema, ToolActionSchema, ReviewStampSchema, EditorialNoteSchema, gateEffectOf, hashText, stableJson, sameEntitySet, currentInputKey, sameInputKey, artifactNotesKey, type EditorialSession, type EditorialOutcome, type EditorialToolEvent, type ToolAction, type ToolResult, type RunBudget, type GateReport, type LoadedSource, type EditorialNote, type ReviewStamp, type AuditToolResult } from './editorialTypes';
@@ -31,6 +32,10 @@ export interface ControllerOptions {
   template?: { name: string; structureJson: Record<string, unknown> }; runId?: string; now?: () => number; isCurrent?: () => boolean; layoutMode?: 'free' | 'template';
   onEvent?: (event: EditorialToolEvent) => void; onCheckpoint?: (session: EditorialSession) => void; onToolResult?: (result: ToolResult) => void; onStep?: (label: string) => void;
   onAuditRecord?: (record: AuditRecord) => Promise<void>;
+  /** Authoring stops at the candidate; delivery runs the explicit confirmation pipeline. */
+  workflow?: 'authoring' | 'delivery';
+  auditSeed?: { contentHash: string; result: AuditToolResult };
+  auditWaiver?: { reason: string };
   /** Retry after a structured stop: reuse the persisted contract instead of re-planning it. */
   resumeFromStop?: boolean;
 }
@@ -45,16 +50,16 @@ export function canHandoff(s: EditorialSession): GateReport {
   for (const gap of openGaps(s)) require(gap.id, false, gap.label + '：' + gap.reason);
   gate.blockers = [...new Set(gate.blockers)]; return gate;
 }
-export function allowedActions(s: EditorialSession, budget: RunBudget, auditedContentHash?: string, retryFailedAudit = false): ToolAction['tool'][] {
+export function allowedActions(s: EditorialSession, budget: RunBudget, auditedContentHash?: string, retryFailedAudit = false, authoring = false, explicitAudit = false, auditWaived = false): ToolAction['tool'][] {
   if (s.mode === 'audit_only') return s.candidate && budget.modelCalls > 0 && (auditedContentHash !== s.candidate.contentHash || retryFailedAudit) ? ['audit'] : [];
   const actions: ToolAction['tool'][] = [];
   if (budget.searches > 0) actions.push('search');
   if (s.task.requiredSources.some(source => !sourceRequirementSatisfied(s, source) && !sourceWaiver(s, source.id))) actions.push('read');
   if (openGaps(s).length) actions.push('ask');
-  if (budget.writes > 0 && budget.modelCalls > 0 && taskContractValid(s) && !openGaps(s).length) actions.push('write');
-  if (s.candidate && budget.modelCalls > 0 && (auditedContentHash !== s.candidate.contentHash || retryFailedAudit)) actions.push('audit');
-  if (s.candidate && budget.modelCalls > 0 && (!s.review || !sameInputKey(s.review.inputKey, currentInputKey(s)))) actions.push('review');
-  if (s.candidate && makePublicDocument(s).document && (!s.layout || s.layout.contentHash !== s.candidate.contentHash)) actions.push('layout');
+  if (budget.writes > 0 && budget.modelCalls > 0 && !auditWaived && taskContractValid(s) && !openGaps(s).length) actions.push('write');
+  if (s.candidate && budget.modelCalls > 0 && (!authoring || explicitAudit) && !auditWaived && (auditedContentHash !== s.candidate.contentHash || retryFailedAudit)) actions.push('audit');
+  if (!authoring && s.candidate && budget.modelCalls > 0 && (!s.review || !sameInputKey(s.review.inputKey, currentInputKey(s)))) actions.push('review');
+  if (!authoring && s.candidate && makePublicDocument(s).document && (!s.layout || s.layout.contentHash !== s.candidate.contentHash)) actions.push('layout');
   if (!canHandoff(s).blockers.length) actions.push('submit'); return actions;
 }
 /** Canonical semantic identities exclude envelope/entity UUIDs and cosmetic wording. */
@@ -145,8 +150,8 @@ export async function runEditorialController(options: ControllerOptions): Promis
   let agentRunWrite = startAgentRun({ runId: s.activeRunId!, sessionId: s.sessionId, startedAt: started, ...runAnalytics })
     .catch(error => console.error('[analytics] agent run start failed:', error));
   const used = { decisions: 0, writes: 0, searches: 0, modelCalls: 0 }; let currentStage: EditorialStage | undefined; let stalls = 0; let writeFailures = 0; let observation = '开始任务预检。'; let lastWriteFailure = ''; let repairReview:ReviewStamp|undefined=options.session.review;
-  let auditState: { contentHash: string; result: AuditToolResult } | undefined;
-  let auditGate: { pending: boolean; issues: AuditToolResult['issues'] } = { pending: false, issues: [] };
+  let auditState: { contentHash: string; result: AuditToolResult } | undefined = options.auditSeed;
+  let auditGate: { pending: boolean; issues: AuditToolResult['issues'] } = options.auditWaiver ? { pending: false, issues: [] } : { pending: options.auditSeed?.result.parseStatus === 'failed', issues: options.auditSeed?.result.issues.filter(issue => issue.severity === 'high') ?? [] };
   let auditAttempts = 0;
   const maxAuditAttempts = 3;
   let lastModelMetadata: ModelCallMetadata = {};
@@ -154,12 +159,14 @@ export async function runEditorialController(options: ControllerOptions): Promis
   const remaining = (): RunBudget => ({ ...config, decisions: config.decisions - used.decisions, writes: config.writes - used.writes, searches: config.searches - used.searches, modelCalls: config.modelCalls - used.modelCalls });
   const currentAudit = () => s.candidate && auditState?.contentHash === s.candidate.contentHash ? auditState.result : undefined;
   const availableActions = () => {
-    const actions = allowedActions(s, remaining(), auditState?.contentHash, currentAudit()?.parseStatus === 'failed');
+    const latestText = [...s.evidence].reverse().find(record => record.kind === 'editor_message')?.text ?? '';
+    const explicitAudit = /先审|审核一下|审一下|先检查/.test(latestText);
+    const actions = allowedActions(s, remaining(), auditState?.contentHash, currentAudit()?.parseStatus === 'failed', options.workflow === 'authoring', explicitAudit, !!options.auditWaiver);
     return auditAttempts < maxAuditAttempts ? actions : actions.filter(action => action !== 'audit');
   };
-  const currentAuditBlocking = () => currentAudit()?.issues.filter(issue => issue.severity === 'high') ?? [];
-  const auditBlocking = () => auditGate.issues;
-  const auditNeedsReview = () => (auditGate.pending || auditGate.issues.length > 0) && (!currentAudit() || currentAudit()?.parseStatus === 'failed');
+  const currentAuditBlocking = () => options.auditWaiver ? [] : currentAudit()?.issues.filter(issue => issue.severity === 'high') ?? [];
+  const auditBlocking = () => options.auditWaiver ? [] : auditGate.issues;
+  const auditNeedsReview = () => !options.auditWaiver && (auditGate.pending || auditGate.issues.length > 0) && (!currentAudit() || currentAudit()?.parseStatus === 'failed');
   const closeRun = (outcome: RunReport['outcome']) => {
     if (!s.lastRun) return;
     const report: RunReport = { ...s.lastRun, endedAt: new Date(now()).toISOString(), outcome, agentDiagnostics: s.agentDiagnostics ?? [] };
@@ -315,6 +322,13 @@ export async function runEditorialController(options: ControllerOptions): Promis
     emit([{ type: 'gate_recorded', gate }]); emit([{ type: 'handoff_ready' }]);
     return { type: 'draft', session: s, artifact: s.candidate!, handoff: { status: 'pending' } };
   };
+  const finishAuthoring = (): EditorialOutcome | undefined => {
+    if (options.workflow !== 'authoring' || !s.candidate) return undefined;
+    const latestText = [...s.evidence].reverse().find(record => record.kind === 'editor_message')?.text ?? '';
+    if (/先审|审核一下|审一下|先检查/.test(latestText) && auditState?.contentHash !== s.candidate.contentHash) return undefined;
+    closeRun('needs_editor');
+    return { type: 'draft', session: s, artifact: s.candidate, handoff: { status: 'pending' } };
+  };
   const stop = (code: string, failed = false, failure?: FailureDescriptor): EditorialOutcome => {
     updateGaps(); const outstanding = activeBatch(s);
     if (!failed && outstanding) { closeRun('needs_editor'); return { type: 'question', session: s, question: questionProjection(outstanding) }; }
@@ -351,12 +365,14 @@ export async function runEditorialController(options: ControllerOptions): Promis
     if (source) return { tool: 'read', documentId: source.selector.documentId ?? source.id, sourceRequirementId: source.id };
     const askable = openGaps(s).filter(gap => gap.state === 'open' && isAskableGap(gap));
     if (askable.length && !activeBatch(s)) return { tool: 'ask', gapIds: askable.map(gap => gap.id) };
+    const latestText = [...s.evidence].reverse().find(record => record.kind === 'editor_message')?.text ?? '';
+    if (options.workflow === 'authoring' && s.candidate && /先审|审核一下|审一下|先检查/.test(latestText) && auditState?.contentHash !== s.candidate.contentHash && remaining().modelCalls > 0) return { tool: 'audit' };
     if (taskContractValid(s) && !s.candidate && remaining().writes > 0 && remaining().modelCalls > 0 && !openGaps(s).length) return { tool: 'write', instructions: '按当前任务与验收项写作', repairCriterionIds: [] };
-    if (s.candidate && auditNeedsReview() && remaining().modelCalls > 0) return { tool: 'audit' };
-    if (s.candidate && currentAuditBlocking().length && remaining().modelCalls > 0 && !openGaps(s).length) return { tool: 'write', instructions: '修复审核发现的高危问题', repairCriterionIds: failedConstraintIds() };
-    if (s.candidate && (!s.review || !sameInputKey(s.review.inputKey, currentInputKey(s)))) return { tool: 'review' };
-    if (s.candidate && (!s.layout || s.layout.contentHash !== s.candidate.contentHash)) return { tool: 'layout' };
-    if (!canHandoff(s).blockers.length) return 'ready';
+    if (options.workflow !== 'authoring' && s.candidate && auditNeedsReview() && remaining().modelCalls > 0) return { tool: 'audit' };
+    if (options.workflow !== 'authoring' && s.candidate && currentAuditBlocking().length && remaining().modelCalls > 0 && !openGaps(s).length) return { tool: 'write', instructions: '修复审核发现的高危问题', repairCriterionIds: failedConstraintIds() };
+    if (options.workflow !== 'authoring' && s.candidate && (!s.review || !sameInputKey(s.review.inputKey, currentInputKey(s)))) return { tool: 'review' };
+    if (options.workflow !== 'authoring' && s.candidate && (!s.layout || s.layout.contentHash !== s.candidate.contentHash)) return { tool: 'layout' };
+    if (options.workflow !== 'authoring' && !canHandoff(s).blockers.length) return 'ready';
     return undefined;
   };
   const layout = async (themeId?: string) => {
@@ -387,6 +403,7 @@ export async function runEditorialController(options: ControllerOptions): Promis
    * Skipping it left publishable drafts stuck on content_cycle / write_budget_exhausted even though nothing was wrong.
    */
   const runDeterministicPipeline = async (): Promise<EditorialOutcome | undefined> => {
+    const authored = finishAuthoring(); if (authored) return authored;
     const fallback = deterministicNext();
     if (fallback && fallback !== 'ready' && fallback.tool === 'review') await review();
     if (s.candidate && (!s.layout || s.layout.contentHash !== s.candidate.contentHash)) await layout();
@@ -583,10 +600,26 @@ export async function runEditorialController(options: ControllerOptions): Promis
         return { type: 'question', session: s, question };
       }
     }
+    if (options.workflow === 'authoring' && !s.candidate) {
+      const gated = applyRequirementGate(s);
+      if (gated !== s) { s = gated; guard(); options.onCheckpoint?.(structuredClone(s)); }
+      updateGaps();
+    }
     for (const source of s.task.requiredSources) if (!sourceWaiver(s, source.id)) await performRead(source.id);
+    if (options.workflow === 'delivery' && options.auditWaiver) {
+      emit([{ type: 'agent_diagnostic_recorded', diagnostic: { owner: 'delivery:audit_waiver', code: 'audit_high_waived', message: options.auditWaiver.reason, refs: [] } }]);
+    }
+    if (options.workflow === 'delivery' && s.candidate && !options.auditWaiver && !currentAudit()) {
+      await audit();
+      if (auditGate.pending) return stop('audit_parse_failed');
+      if (currentAuditBlocking().length) {
+        closeRun('needs_editor');
+        return { type: 'draft', session: s, artifact: s.candidate, handoff: { status: 'pending' } };
+      }
+    }
     updateGaps(); fingerprints.add(qualityFingerprint(s)); let previousQuality=qualityMarks(s);
     while (used.decisions < config.decisions) {
-      guard(); const done = finish(); if (done) return done;
+      guard(); const done = options.workflow === 'authoring' ? finishAuthoring() : finish(); if (done) return done;
       if ((auditGate.pending || auditGate.issues.length) && remaining().modelCalls <= 0) return stop(auditGate.pending ? 'audit_parse_failed' : 'audit_unresolved');
       if (auditAttempts >= maxAuditAttempts && (auditGate.pending || auditGate.issues.length)) return stop(auditGate.pending ? 'audit_parse_failed' : 'audit_unresolved');
       let action: ToolAction | undefined;
@@ -749,7 +782,13 @@ export async function runEditorialController(options: ControllerOptions): Promis
           }
           else { lastWriteFailure = ''; repairReview=undefined; contentHistory.add(parsed.artifact.contentHash); emit([{ type: 'candidate_updated', artifact: parsed.artifact }]); actionProgress = true; toolResult('write', 'progress', 'candidate_updated'); }
         }
-      } else if (action.tool === 'audit') actionProgress = await audit();
+      } else if (action.tool === 'audit') {
+        actionProgress = await audit();
+        if (options.workflow === 'delivery' && currentAuditBlocking().length) {
+          closeRun('needs_editor');
+          return { type: 'draft', session: s, artifact: s.candidate!, handoff: { status: 'pending' } };
+        }
+      }
       else if (action.tool === 'review') await review();
       else if (action.tool === 'layout') actionProgress = !!await layout(action.themeId);
       else { const ready = finish(); if (ready) return ready; toolResult('submit', 'rejected', 'delivery_gate_blocked'); }
@@ -757,12 +796,12 @@ export async function runEditorialController(options: ControllerOptions): Promis
       const improved=[...quality.good].some(mark=>!previousQuality.good.has(mark))||[...previousQuality.bad].some(mark=>!quality.bad.has(mark));
       if (!actionProgress && (fingerprints.has(fingerprint) || !improved)) stalls++; else stalls=0;
       fingerprints.add(fingerprint);previousQuality=quality;
-      const ready = finish(); if (ready) return ready;
+      const ready = options.workflow === 'authoring' ? finishAuthoring() : finish(); if (ready) return ready;
       if (stalls >= Math.max(1, config.maxNoProgress)) {
         if (s.candidate && !openGaps(s).length) {
           if (!s.review || !sameInputKey(s.review.inputKey, currentInputKey(s))) await review();
           if (s.candidate && (!s.layout || s.layout.contentHash !== s.candidate.contentHash)) await layout();
-          const ready = finish(); if (ready) return ready;
+          const ready = options.workflow === 'authoring' ? finishAuthoring() : finish(); if (ready) return ready;
         }
         return stop('no_progress');
       }

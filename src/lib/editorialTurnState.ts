@@ -145,12 +145,17 @@ export function latestUnprocessedEditorMessage(s: EditorialSession): PendingEdit
   return record ? { messageId: record.provenance.messageId!, text: record.text, receivedAt: '', ...(record.provenance.replyToBatchId ? { replyToBatchId: record.provenance.replyToBatchId } : {}), ...(record.provenance.slots ? { slots: record.provenance.slots } : {}) } : undefined;
 }
 
+function answerOptionLabel(s: EditorialSession, answer: AnswerRecord): string | undefined {
+  if (!answer.optionId) return undefined;
+  return (s.questionBatches ?? []).flatMap(batch => batch.items).find(item => item.gapId === answer.gapId)?.options?.find(option => option.id === answer.optionId)?.label;
+}
 function applyAnswerClaims(s: EditorialSession, projection: EditorTurnProjection, messageId: string): { session: EditorialSession; claimByGap: Map<string, string>; rejectedGaps: string[] } {
   const claims: FactClaim[] = [];
   const scopes: Scope[] = [];
   const claimByGap = new Map<string, string>();
   for (const answer of projection.answers) {
     if (answer.choice !== 'supply' || answer.value === undefined || answer.method === 'confirmation') continue;
+    if (['我补充', '用工作台已有素材'].includes(answerOptionLabel(s, answer) ?? '')) continue;
     const gap = s.gaps.find(candidate => candidate.id === answer.gapId);
     const requirement = s.task.requirements.find(item => item.id === gap?.requirementId);
     const selector = requirement?.selector ?? gap?.selector;
@@ -265,8 +270,9 @@ export function applyEditorTurn(session: EditorialSession, message: EditorMessag
 
   const { session: claimed, claimByGap, rejectedGaps } = applyAnswerClaims(s, projection, message.messageId);
   let next = claimed;
+  const fictionAnswers = projection.answers.filter(answer => answer.choice === 'grant' && answerOptionLabel(s, answer) === '允许虚构');
   const grantedGaps = new Set<string>();
-  for (const answer of projection.answers.filter(answer => answer.choice === 'grant')) {
+  for (const answer of projection.answers.filter(answer => answer.choice === 'grant' && answerOptionLabel(s, answer) !== '允许虚构')) {
     const gap = next.gaps.find(candidate => candidate.id === answer.gapId);
     const subjectId = gap?.selector?.scopeId;
     if (!subjectId) continue;
@@ -287,8 +293,19 @@ export function applyEditorTurn(session: EditorialSession, message: EditorMessag
     return claimId && accepted(answer.gapId) ? { ...answer, resultingClaimIds: [claimId] } : answer;
   });
   next.answers = [...existingAnswers, ...addedAnswers];
+  const fictionDecisions = fictionAnswers.map(answer => ({ id: 'gd-fiction-' + hashText(answer.id).slice(0, 24), gapId: answer.gapId, by: 'editor' as const, kind: 'proceed' as const, refs: answer.refs, note: '编辑明确允许虚构事实素材', createdAt: answer.createdAt }));
+  if (fictionAnswers.length) {
+    next.task = { ...next.task, intents: [...new Set([...next.task.intents, 'example' as const])], revision: next.task.revision + 1 };
+  }
   const existingDecisions = next.gapDecisions ?? [];
-  next.gapDecisions = [...existingDecisions, ...projection.decisions.filter(decision => !existingDecisions.some(existing => existing.id === decision.id))];
+  next.gapDecisions = [...existingDecisions, ...projection.decisions.filter(decision => !existingDecisions.some(existing => existing.id === decision.id)), ...fictionDecisions.filter(decision => !existingDecisions.some(existing => existing.id === decision.id))];
+
+  if (projection.answers.some(answer => answerOptionLabel(s, answer) === '我补充')) {
+    next.questionBatches = (next.questionBatches ?? []).map(candidate => candidate.id === batch.id ? { ...candidate, status: 'active' as const } : candidate);
+    next.activeBatchId = batch.id; next.phase = 'waiting_input';
+    if (next.revision === session.revision) bump();
+    return { session: next, next: 'question', batchId: batch.id, intent, skippedPreflight: true };
+  }
 
   const clarificationGaps = [
     ...rejectedGaps,

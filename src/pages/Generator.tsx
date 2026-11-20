@@ -5,7 +5,7 @@ import { downloadBlob } from '@/lib/browserImage';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useAgentRun } from '@/hooks/useAgentRun';
 import { useEditorialSession } from '@/hooks/useEditorialSession';
-import { assertConfirmable, deferGaps } from '@/lib/editorialState';
+import { deferGaps } from '@/lib/editorialState';
 import { currentInputKey, hashText, type EditorialOutcome, type EditorialSession } from '@/lib/editorialTypes';
 import { editorialPreviewFields, requireConfirmedOutput, exportPublicDocumentToDocx } from '@/lib/editorialOutput';
 import { formatQuestionBubble } from '@/lib/editorialGaps';
@@ -317,7 +317,7 @@ export default function Generator({ auditOnlyLaunch = false }: { auditOnlyLaunch
           const targetSession = sessionRef.current,writer=persistenceRef.current!;
           const isCurrent = () => chatRun.isCurrent() && owner.isCurrent() && persistenceRef.current===writer && !writer.hasConflict() && sessionRef.current === targetSession;
           const result = await runEditorialAgent({
-            session: owner.session, runId: owner.runId,
+            session: owner.session, runId: owner.runId, workflow: 'authoring',
             template: { name: selectedTemplate.name, structureJson: selectedTemplate.structureJson },
             signal: chatRun.signal, isCurrent,
             onCheckpoint: next => { if (isCurrent()) { owner.checkpoint(next); setRunHistory(current => current.map(run => run.runId === owner.runId ? { ...run, report: next.lastRun, candidateRevision: next.candidate?.revision } : run)); } },
@@ -358,7 +358,7 @@ export default function Generator({ auditOnlyLaunch = false }: { auditOnlyLaunch
       const targetSession = sessionRef.current, writer = persistenceRef.current!;
       const isCurrent = () => chatRun.isCurrent() && owner.isCurrent() && persistenceRef.current === writer && !writer.hasConflict() && sessionRef.current === targetSession;
       const result = await runEditorialAgent({
-        session: owner.session, runId: owner.runId,
+        session: owner.session, runId: owner.runId, workflow: 'authoring',
         template: { name: selectedTemplate.name, structureJson: selectedTemplate.structureJson },
         signal: chatRun.signal, isCurrent,
         onCheckpoint: next => { if (isCurrent()) owner.checkpoint(next); },
@@ -408,22 +408,70 @@ export default function Generator({ auditOnlyLaunch = false }: { auditOnlyLaunch
   const [chatError, setChatError] = useState<string | null>(null);
   const lastUserInputRef = useRef('');
 
-  const confirmFinal = async () => {
-    if (persistenceConflict || !editorialSession || editorialSession.phase !== 'pending_confirmation' || loading || sessionChanging.current || confirmationInFlight.current) return;
+  const confirmFinal = async (choice: { repair?: boolean; waive?: boolean } = {}) => {
+    const current = editorialState.getCurrent();
+    if (persistenceConflict || !current?.candidate || current.mode === 'audit_only' || ['confirmed', 'incomplete', 'failed'].includes(current.phase) || loading || sessionChanging.current || confirmationInFlight.current) return;
     confirmationInFlight.current = true; setConfirming(true);
     const target = session;
+    const chatRun = beginChatRun();
     try {
+      const writer = persistenceRef.current!; if (writer.sessionId !== target) throw Error('stale_persistence');
       // Flush the pending checkpoint first; CAS then binds the exact persisted revision.
-      const writer=persistenceRef.current!;if(writer.sessionId!==target)throw Error('stale_persistence');
       await writer.save(snapshot);
-      const applied=await editorialState.confirm(async(next,expected)=>{await writer.confirm(snapshot,next,expected);});
-      if (applied) {
-        const confirmed = editorialState.getCurrent()!;
-        void track('editor_confirmed', { contentHash: confirmed.candidate?.contentHash ?? currentInputKey(confirmed).contentHash, sessionId: confirmed.sessionId }).catch(console.error);
-        flushRef.current={...snapshot,editorialSession:confirmed}; setEditorial({status:'confirmed',notes:[],sources:[]}); showToast('已确认成稿','success');
+      if (!choice.repair && !choice.waive && current.phase === 'pending_confirmation' && current.layout) {
+        const applied = await editorialState.confirm(async (next, expected) => { await writer.confirm(snapshot, next, expected); });
+        if (applied) {
+          const confirmed = editorialState.getCurrent()!;
+          void track('editor_confirmed', { contentHash: confirmed.candidate?.contentHash ?? currentInputKey(confirmed).contentHash, sessionId: confirmed.sessionId }).catch(console.error);
+          flushRef.current = { ...snapshot, editorialSession: confirmed }; setEditorial({ status: 'confirmed', notes: [], sources: [] }); showToast('已确认成稿', 'success');
+        }
+        return;
       }
-    } catch { showToast('成稿确认未保存或版本已变化，请重试。','error'); }
-    finally { confirmationInFlight.current=false; setConfirming(false); }
+      if (!selectedTemplate) return;
+      setLoading(true);
+      const owner = editorialState.begin();
+      setRunHistory(runs => [...runs, { runId: owner.runId, events: [], candidateRevision: owner.session.candidate?.revision }]);
+      const isCurrent = () => chatRun.isCurrent() && owner.isCurrent() && persistenceRef.current === writer && !writer.hasConflict() && sessionRef.current === target;
+      const record = [...auditRecords].sort((a, b) => b.createdAt - a.createdAt).find(item => item.inputHash === owner.session.candidate?.contentHash);
+      const auditSeed = (choice.repair || choice.waive) && record ? {
+        contentHash: record.inputHash!, result: {
+          parseStatus: record.resultJson.parseStatus ?? 'ok' as const,
+          issues: record.resultJson.issues.map(issue => ({ ruleId: issue.ruleId ?? null, severity: issue.severity, excerpt: (issue.location || issue.message).slice(0, 2000), message: issue.message.slice(0, 2000), suggestion: issue.suggestion.slice(0, 2000) })),
+          filteredOutCount: record.resultJson.filteredOutCount ?? 0, usage: record.usage, latencyMs: record.latencyMs, modelName: record.modelName, responseModelName: null,
+        },
+      } : undefined;
+      let deliveryHadHigh = false;
+      const result = await runEditorialAgent({
+        session: owner.session, runId: owner.runId, workflow: 'delivery', auditSeed,
+        ...(choice.waive ? { auditWaiver: { reason: '编辑明确选择人工豁免高危审核问题，并继续确认交付。' } } : {}),
+        template: { name: selectedTemplate.name, structureJson: selectedTemplate.structureJson },
+        signal: chatRun.signal, isCurrent,
+        onCheckpoint: next => { if (isCurrent()) { owner.checkpoint(next); setRunHistory(runs => runs.map(run => run.runId === owner.runId ? { ...run, report: next.lastRun, candidateRevision: next.candidate?.revision } : run)); } },
+        onToolResult: tool => {
+          if (!isCurrent()) return;
+          setRunHistory(runs => runs.map(run => run.runId === owner.runId ? { ...run, events: [...run.events, tool] } : run));
+          if (tool.tool === 'audit') { deliveryHadHigh = deliveryHadHigh || !!tool.audit?.issues.some(issue => issue.severity === 'high'); void refreshAuditRecords().catch(console.error); }
+        },
+      });
+      if (!isCurrent()) return;
+      owner.checkpoint(result.session);
+      setRunHistory(runs => runs.map(run => run.runId === owner.runId ? { ...run, report: result.session.lastRun, candidateRevision: result.session.candidate?.revision } : run));
+      if (result.type === 'draft' && result.session.layout) {
+        const view = editorialPreviewFields(result.session);
+        const persisted = { ...flushRef.current, editorialSession: result.session, generatedText: view.contentText, generatedHtml: view.contentHtml, layoutHtml: view.contentHtml };
+        await writer.save(persisted);
+        const applied = await editorialState.confirm(async (next, expected) => { await writer.confirm(persisted, next, expected); });
+        if (applied) {
+          const confirmed = editorialState.getCurrent()!;
+          void track('editor_confirmed', { contentHash: confirmed.candidate?.contentHash ?? currentInputKey(confirmed).contentHash, sessionId: confirmed.sessionId }).catch(console.error);
+          flushRef.current = { ...persisted, editorialSession: confirmed }; setEditorial({ status: 'confirmed', notes: [], sources: [] }); showToast('已确认成稿', 'success');
+        }
+      } else {
+        const high = deliveryHadHigh;
+        setChatMessages(messages => [...messages, { role: 'assistant', content: high ? '审核发现高危问题。请选择「让 Agent 修复」或「我仍要确认（人工豁免）」。' : editorialStopExplanation(result.session), timestamp: new Date() }]);
+      }
+    } catch { showToast('成稿确认未保存或版本已变化，请重试。', 'error'); }
+    finally { confirmationInFlight.current = false; setConfirming(false); setLoading(false); chatRun.finish(); }
   };
   let outputLocked=!generatedHtml || !!editorial || !!editorialSession;
   if (editorialSession) { try { requireConfirmedOutput(editorialSession); outputLocked=false; } catch { /* locked */ } }
@@ -434,20 +482,22 @@ export default function Generator({ auditOnlyLaunch = false }: { auditOnlyLaunch
       : editorialSession?.phase === 'confirmed' ? '成稿已确认；如需修改，请直接说明新的修改要求。'
         : undefined;
   let canConfirm=false;
-  if (editorialSession?.phase==='pending_confirmation' && !loading && !confirming && !persistenceConflict) { try { assertConfirmable(editorialSession); canConfirm=true; } catch { /* specific blockers in sidebar */ } }
+  if (editorialSession?.candidate && !['confirmed', 'incomplete', 'failed'].includes(editorialSession.phase) && editorialSession.mode !== 'audit_only' && !loading && !confirming && !persistenceConflict) canConfirm=true;
   // Legacy fields are only a read-only view of the chosen public version for agent sessions.
   const previewHtml=agentView?.contentHtml ?? generatedHtml;
+  const previewText=agentView?.contentText ?? generatedText;
+  const previewAvailable=previewHtml || previewText;
   useEffect(() => { if (persistenceConflict) setConflictOpen(true); }, [persistenceConflict]);
   const showWorkspace = previewOpen;
   useEffect(() => {
-    if (previewHtml && !previewDismissed && window.matchMedia('(min-width: 1024px)').matches) setPreviewOpen(true);
-  }, [previewHtml, previewDismissed]);
+    if (previewAvailable && !previewDismissed && window.matchMedia('(min-width: 1024px)').matches) setPreviewOpen(true);
+  }, [previewAvailable, previewDismissed]);
   useEffect(() => {
-    if (auditRecords.length && !previewHtml && !previewOpen && !previewDismissed && window.matchMedia('(min-width: 1024px)').matches) {
+    if (auditRecords.length && !previewAvailable && !previewOpen && !previewDismissed && window.matchMedia('(min-width: 1024px)').matches) {
       setPreviewOpen(true);
       setWorkspaceTab('audit');
     }
-  }, [auditRecords.length, previewHtml, previewOpen, previewDismissed]);
+  }, [auditRecords.length, previewAvailable, previewOpen, previewDismissed]);
   useEffect(() => () => {
     panelStates.current.set(session, { open: previewOpen, tab: workspaceTab, dismissed: previewDismissed });
   }, [session, previewOpen, workspaceTab, previewDismissed]);
@@ -586,7 +636,7 @@ export default function Generator({ auditOnlyLaunch = false }: { auditOnlyLaunch
           <Button variant="ghost" size="sm" className="min-[1200px]:hidden" aria-label="打开会话导航" onClick={() => setMobileSheet('history')}>菜单</Button>
           <div className="min-w-0 flex-1"><p className="truncate text-sm font-semibold">{editorialSession?.candidate?.title || generatedTitle || '新创作'}</p><p className="text-xs text-stone-500">{persistenceConflict ? '保存失败' : savePending ? '保存中' : '已保存'}</p></div>
           {auditOnlyMode && <Button variant="outline" size="sm" disabled={loading} onClick={continueWriting}>继续写作</Button>}
-          <Button variant="outline" size="sm" onClick={() => { setPreviewOpen(true); if (!previewHtml) setWorkspaceTab(auditRecords.length ? 'audit' : 'check'); if (window.innerWidth < 1024) setMobileSheet('workspace'); }}>工作台</Button>
+          <Button variant="outline" size="sm" onClick={() => { setPreviewOpen(true); if (!previewAvailable) setWorkspaceTab(auditRecords.length ? 'audit' : 'check'); if (window.innerWidth < 1024) setMobileSheet('workspace'); }}>工作台</Button>
         </header>
         <div className="flex min-h-0 flex-1">
           <main data-testid="conversation" className="min-w-0 flex-1 lg:min-w-[480px]"><ConversationPanel
@@ -621,7 +671,7 @@ export default function Generator({ auditOnlyLaunch = false }: { auditOnlyLaunch
             canConfirm={canConfirm}
             confirming={confirming}
             outputLocked={outputLocked}
-            onConfirmFinal={confirmFinal}
+            onConfirmFinal={confirmFinal} onRepairAudit={() => { void confirmFinal({ repair: true }); }} onWaiveAudit={() => { void confirmFinal({ waive: true }); }}
             onCopyHtml={handleCopyHtml}
             onSaveDraft={handleSaveDraft}
             onExportWord={handleExportWord}
@@ -649,8 +699,8 @@ export default function Generator({ auditOnlyLaunch = false }: { auditOnlyLaunch
           <div className="flex h-12 items-center border-b px-3"><Button variant="ghost" size="sm" className="h-11" onClick={() => { setPreviewOpen(false); setPreviewDismissed(true); setMobileSheet(null); }}>返回对话</Button></div>
           <div className="h-[calc(100dvh-3rem)]"><WorkspacePanel
             tab={workspaceTab} onTab={setWorkspaceTab} onClose={() => { setPreviewOpen(false); setPreviewDismissed(true); setMobileSheet(null); }}
-            session={editorialSession} records={auditRecords} busy={loading || confirming} generatedHtml={previewHtml} editorial={editorial}
-            canConfirm={canConfirm} confirming={confirming} outputLocked={outputLocked} onConfirmFinal={confirmFinal}
+            session={editorialSession} records={auditRecords} busy={loading || confirming} generatedHtml={previewHtml} generatedText={previewText} editorial={editorial}
+            canConfirm={canConfirm} confirming={confirming} outputLocked={outputLocked} onConfirmFinal={confirmFinal} onRepairAudit={() => { void confirmFinal({ repair: true }); }} onWaiveAudit={() => { void confirmFinal({ waive: true }); }}
             onCopyHtml={handleCopyHtml} onSaveDraft={handleSaveDraft} onExportWord={handleExportWord} onFeedback={handleAuditFeedback}
             onWaiveSource={waiveSource} onVerify={verifyCriterion} onResolveDiagnostic={resolveDiagnostic}
             onSelectOutput={selectedOutput=>editorChange(s=>({...s,selectedOutput,revision:s.revision+1}))} onStopAction={handleStopAction} retryBlockedReason={retryBlockedReason}

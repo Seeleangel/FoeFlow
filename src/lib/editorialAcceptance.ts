@@ -141,10 +141,11 @@ export function validateAcceptance(s: EditorialSession, layout?: LayoutStamp): G
     // A confirmation choice answers with the selected option, not a claim grounded in the
     // editor message; it closes the requirement for the gate with a visible detail.
     const confirmedChoice = !!gap && (s.answers ?? []).some(answer => answer.gapId === gap.id && answer.method === 'confirmation' && answer.choice === 'supply');
+    const explicitProceed = !!gap && (s.gapDecisions ?? []).some(decision => decision.gapId === gap.id && decision.kind === 'proceed' && ['编辑明确允许虚构事实素材', '编辑明确要求直接写，不再追问'].includes(decision.note ?? '') && validRefs(s, decision.refs));
     // G3: a requirement without a dependency is treated as a constraint, not a dead-end blocker.
     const missingDependency = !requirement.whyNeeded || !requirement.whyNeeded.trim();
-    add('requirement:' + requirement.id, missingDependency || omitted || supplied || deferred || soft || confirmedChoice ? 'pass' : 'unknown',
-      missingDependency ? '该要求缺少依赖，已按约束处理：' + requirement.reason : confirmedChoice ? '编辑已按默认选项回答：' + requirement.reason : soft ? '软校验：与输出约束重合，按约束处理：' + requirement.reason : deferred ? '编辑已选择按现有信息继续：' + requirement.reason : requirement.reason,
+    add('requirement:' + requirement.id, missingDependency || omitted || supplied || deferred || soft || confirmedChoice || explicitProceed ? 'pass' : 'unknown',
+      explicitProceed ? '编辑已明确放行并留痕：' + requirement.reason : missingDependency ? '该要求缺少依赖，已按约束处理：' + requirement.reason : confirmedChoice ? '编辑已按默认选项回答：' + requirement.reason : soft ? '软校验：与输出约束重合，按约束处理：' + requirement.reason : deferred ? '编辑已选择按现有信息继续：' + requirement.reason : requirement.reason,
       requirement.necessity === 'blocking');
   }
   return { inputKey, checks, blockers: [...blockers] };

@@ -19,8 +19,13 @@ export function QuestionBatchCard({ batch, disabled = false, processing = false,
   const hint = processing
     ? '正在处理，提交暂不可用'
     : !slots.length ? '至少回答一项，或选择「无法提供」后才能提交' : '';
-  const toggleOption = (gapId: string, optionId: string) => {
+  const toggleOption = (gapId: string, optionId: string, label: string) => {
     setDeclined(current => ({ ...current, [gapId]: false }));
+    if (label === '我补充') {
+      setSelectedOptionId(current => ({ ...current, [gapId]: '' }));
+      window.setTimeout(() => document.getElementById('batch-input-' + gapId)?.focus(), 0);
+      return;
+    }
     setSelectedOptionId(current => ({ ...current, [gapId]: current[gapId] === optionId ? '' : optionId }));
   };
   const toggleDeclined = (gapId: string) => {
@@ -40,12 +45,12 @@ export function QuestionBatchCard({ batch, disabled = false, processing = false,
           <p className="text-xs text-stone-600">{item.why}</p>
           {item.options?.length ? <div role="group" aria-labelledby={titleId} className="mt-2 flex flex-wrap gap-1.5">{item.options.map(option => {
             const selected = selectedOptionId[item.gapId] === option.id;
-            return <button key={option.id} type="button" aria-pressed={selected} disabled={disabled} onClick={() => toggleOption(item.gapId, option.id)}
+            return <button key={option.id} type="button" aria-pressed={selected} disabled={disabled} onClick={() => toggleOption(item.gapId, option.id, option.label)}
               className={`inline-flex min-h-11 items-center gap-1.5 rounded-lg border px-3 text-sm ${selected ? 'border-red-600 bg-red-50 font-medium text-red-800 ring-1 ring-red-600' : 'border-stone-300 bg-white text-stone-700'}`}>
               {selected && <Check className="size-4" aria-hidden="true" />}{option.label}
             </button>;
-          })}</div>
-            : <input aria-label={item.requested} className="mt-2 min-h-11 w-full rounded-lg border border-stone-300 px-3 py-2 text-sm" disabled={disabled || declined[item.gapId]} value={values[item.gapId] ?? ''} onChange={event => setValues(current => ({ ...current, [item.gapId]: event.target.value }))} />}
+          })}</div> : null}
+          {(!item.options?.length || item.options.some(option => option.label === '我补充')) && <input id={'batch-input-' + item.gapId} aria-label={item.requested} className="mt-2 min-h-11 w-full rounded-lg border border-stone-300 px-3 py-2 text-sm" disabled={disabled || declined[item.gapId] || !!selectedOptionId[item.gapId]} value={values[item.gapId] ?? ''} onChange={event => setValues(current => ({ ...current, [item.gapId]: event.target.value }))} />}
           <button type="button" aria-pressed={!!declined[item.gapId]} disabled={disabled} onClick={() => toggleDeclined(item.gapId)}
             className={`mt-2 inline-flex min-h-11 items-center rounded-lg border px-3 text-sm ${declined[item.gapId] ? 'border-amber-600 bg-amber-50 text-amber-900' : 'border-stone-300 bg-white text-stone-700'}`}>{declined[item.gapId] ? '取消「无法提供」' : '无法提供'}</button>
         </li>;

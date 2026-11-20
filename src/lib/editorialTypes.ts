@@ -183,7 +183,7 @@ export const DIAGNOSTIC_GATE_EFFECTS: Readonly<Record<string, 'block' | 'info'>>
   invalid_patch: 'info', invalid_fact_patch: 'info', batch_candidate_not_validated: 'info', claim_identity_changed: 'info',
   declassification_requires_editor: 'info', status_transition_without_basis: 'info', permission_identity_immutable: 'info', permission_upgrade_requires_editor: 'info',
   invalid_permission: 'info', task_patch_rejected: 'info', migrated_plan_ambiguity: 'info', invalid_action: 'info', model_output_quarantined: 'info', extract_repair_failed: 'info',
-  model_output_invalid: 'info', invalid_notes: 'info', invalid_diagnostics: 'info', invalid_extraction: 'info', audit_issues_filtered: 'info',
+  model_output_invalid: 'info', invalid_notes: 'info', invalid_diagnostics: 'info', invalid_extraction: 'info', audit_issues_filtered: 'info', audit_high_waived: 'info',
 });
 export function gateEffectOf(diagnostic: Diagnostics): 'block' | 'info' {
   if (diagnostic.gateEffect === 'block' || diagnostic.gateEffect === 'info') return diagnostic.gateEffect;
