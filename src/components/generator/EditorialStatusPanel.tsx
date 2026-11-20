@@ -4,13 +4,24 @@ import type { StopAction } from '@/lib/editorialTypesV3';
 import { editorialStopExplanation } from '@/lib/editorialStatus';
 import { deriveGaps } from '@/lib/editorialGaps';
 import { deriveFailureView } from '@/lib/editorialFailure';
-import { ASSET_STATE_LABEL, PERMISSION_STATE_LABEL, formatConstraint, formatGapReason, gapStateLabel, hasCjk } from '@/lib/editorialDisplay';
+import { ASSET_STATE_LABEL, PERMISSION_STATE_LABEL, formatConstraint, formatGapReason, gapStateLabel } from '@/lib/editorialDisplay';
 
 const SECTION = 'rounded-lg border border-stone-200 bg-white p-3';
 const HEADING = 'text-sm font-semibold text-stone-900';
 const BODY = 'mt-1.5 text-sm text-stone-700';
 const MINOR = 'text-xs text-stone-600';
 const BADGE = 'ml-2 rounded-full border border-stone-300 px-2 py-0.5 text-xs font-normal text-stone-600';
+const DIAGNOSTIC_COPY: Record<string, { title: string; detail: string }> = {
+  requirement_is_output_or_source_task: { title: '缺少写作素材', detail: '这项写作要求还缺可核验素材，请补充资料或明确选择放行方式。' },
+  missing_status_basis: { title: '素材状态缺少依据', detail: '素材的当前状态缺少可核验依据，请确认来源后再继续。' },
+  unsafe_fact_snapshot: { title: '事实依据需要复核', detail: '部分事实与来源不一致，请核对正文和原始材料。' },
+  invalid_artifact: { title: '正文格式需要修正', detail: '当前正文未通过结构校验，请查看技术详情定位原因。' },
+  invalid_task_contract: { title: '任务信息需要补充', detail: '当前任务信息不足，请补充必要目标、素材或验收要求。' },
+  invalid_extraction: { title: '素材信息提取异常', detail: '素材中的部分信息未能可靠提取，请检查原文或重试。' },
+  invalid_schema: { title: '返回格式异常', detail: 'Agent 返回结构未通过校验，请查看技术详情或重试。' },
+  content_key_mismatch: { title: '内容版本需要更新', detail: '正文与当前版本不一致，请重新生成或确认最新候选。' },
+};
+const DEFAULT_DIAGNOSTIC_COPY = { title: 'Agent 诊断待处理', detail: 'Agent 发现一项需要编辑确认的信息，请核对后处理。' };
 
 export function editorialCheckCount(s: EditorialSession): number {
   const notes = new Set([...(s.editorialNotes ?? []), ...(s.candidate?.editorialNotes ?? []), ...(s.review?.notes ?? [])].map(note => note.text)).size;
@@ -37,6 +48,7 @@ export function EditorialStatusPanel({ session: s, onWaiveSource, onVerify, onSe
     if (primary) failure.diagnostics.unshift(primary);
   }
   const editorDecisions = [...(s.gapDecisions ?? [])].filter(decision => decision.kind === 'defer' || decision.kind === 'deny' || decision.kind === 'omit');
+  const diagnosticGroups = [...new Map(failure.diagnostics.map(diagnostic => [diagnostic.code, failure.diagnostics.filter(item => item.code === diagnostic.code)])).values()];
   const decisionText = (kind: string) => kind === 'deny' ? '编辑不允许使用该素材' : kind === 'omit' ? '编辑选择省略该项' : '编辑已知悉并选择继续';
   return <aside aria-label="编辑状态与备注" className="space-y-2 rounded-xl border border-stone-200 bg-stone-50 p-3 text-sm">
     {failure.stop
@@ -76,18 +88,20 @@ export function EditorialStatusPanel({ session: s, onWaiveSource, onVerify, onSe
         return <li key={decision.id}>{name ? name + '：' : ''}{decisionText(decision.kind)}</li>;
       })}</ul>
     </section>}
-    {failure.diagnostics.length > 0 && <section className={SECTION}>
+    {diagnosticGroups.length > 0 && <section className={SECTION}>
       <h3 className={HEADING}>Agent 诊断</h3>
-      <ul className={`${BODY} space-y-1`}>{failure.diagnostics.map((diagnostic, index) => {
-        const block = gateEffectOf(diagnostic) === 'block';
-        return <li key={(diagnostic.owner ?? 'agent') + ':' + diagnostic.code + ':' + index} className="break-words">
-          {hasCjk(diagnostic.message) ? diagnostic.message : 'Agent 报告了一个内部问题'}
-          {block && <span className={BADGE}>会阻止成稿</span>}
-          <span className={`ml-2 ${MINOR}`}>诊断码：{diagnostic.code}</span>
-          {!hasCjk(diagnostic.message) && <details className={MINOR}><summary className="cursor-pointer">技术详情</summary><p>{diagnostic.message}</p></details>}
-          {onResolveDiagnostic && diagnostic.owner && <button disabled={disabled} className="ml-2 underline" onClick={() => onResolveDiagnostic(diagnostic.owner!)}>编辑明确处理此诊断</button>}
-        </li>;
-      })}</ul>
+      <div className="mt-1.5 space-y-2">{diagnosticGroups.map(group => {
+        const code = group[0].code, copy = DIAGNOSTIC_COPY[code] ?? DEFAULT_DIAGNOSTIC_COPY;
+        const block = group.some(diagnostic => gateEffectOf(diagnostic) === 'block');
+        return <details key={code} className="rounded-lg border border-stone-200 bg-white text-sm">
+          <summary className="flex cursor-pointer flex-wrap items-center gap-2 px-3 py-2 font-medium text-stone-800"><span>{copy.title}{group.length > 1 ? ` ×${group.length}` : ''}</span>{block && <span className={BADGE}>会阻止成稿</span>}</summary>
+          <div className="border-t border-stone-100 px-3 py-2 text-stone-700"><p>{copy.detail}</p>
+            <details className={`mt-2 ${MINOR}`}><summary className="cursor-pointer">技术详情</summary><div className="mt-1 space-y-2">{group.map((diagnostic, index) => <div key={(diagnostic.owner ?? 'agent') + ':raw:' + index} className="break-words"><p>诊断码：{code}{diagnostic.owner ? `；阶段：${diagnostic.owner}` : ''}</p><p>{diagnostic.message}</p></div>)}</div>
+              {onResolveDiagnostic && <button disabled={disabled} className="mt-2 underline" onClick={() => { for (const owner of new Set(group.map(diagnostic => diagnostic.owner).filter((owner): owner is string => !!owner))) onResolveDiagnostic(owner); }}>编辑明确处理此诊断</button>}
+            </details>
+          </div>
+        </details>;
+      })}</div>
     </section>}
     {!!s.candidate?.assets.length && <section className={SECTION}>
       <h3 className={HEADING}>素材状态</h3>

@@ -102,12 +102,13 @@ function mockTransport(articles: GoldenArticle[]): typeof fetch {
       message: issue.note,
       suggestion: '按人工标注修正',
     }));
+    const compact = prompt.includes('pass 只保留 ruleId 与 verdict');
     const coverage = AUDIT_RULE_IDS.map(ruleId => {
       const expected = article.expectedIssues.find(issue => issue.ruleId === ruleId);
-      return { ruleId, verdict: expected ? 'fail' : 'pass', evidence: expected ? expected.note : '逐项检查后未发现问题' };
+      return { ruleId, verdict: expected ? 'fail' : 'pass', ...(expected || !compact ? { evidence: expected ? expected.note : '逐项检查后未发现问题' } : {}) };
     });
     const promptTokens = article.text.length;
-    const completionTokens = coverage.length * 12 + issues.length * 25;
+    const completionTokens = coverage.reduce((total, item) => total + ('evidence' in item ? 12 : 2), 0) + issues.length * 25;
     return new Response(JSON.stringify({
       model: 'mock-model',
       choices: [{ message: { content: JSON.stringify({ coverage, issues }) }, finish_reason: 'stop' }],
@@ -162,12 +163,15 @@ async function runArticle(article: GoldenArticle, options: Options, apiKey: stri
 async function runBatch(articles: GoldenArticle[], options: Options, apiKey: string, promptTemplate: string): Promise<AuditRun[]> {
   const jobs = articles.flatMap(article => Array.from({ length: options.repeat }, (_, index) => ({ article, repeatIndex: index + 1 })));
   const runs = new Array<AuditRun>(jobs.length);
-  let nextIndex = 0;
+  let nextIndex = 0, completed = 0;
   const workers = Array.from({ length: Math.min(options.concurrency, jobs.length) }, async () => {
     while (nextIndex < jobs.length) {
       const index = nextIndex++;
       const job = jobs[index];
-      runs[index] = await runArticle(job.article, options, apiKey, job.repeatIndex, promptTemplate);
+      const run = await runArticle(job.article, options, apiKey, job.repeatIndex, promptTemplate);
+      runs[index] = run;
+      completed++;
+      console.log(`${completed}/${jobs.length} ${job.article.id} ${run.error ? 'error' : 'ok'} ${run.latencyMs ?? 0}ms`);
     }
   });
   await Promise.all(workers);

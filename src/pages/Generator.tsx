@@ -634,7 +634,7 @@ export default function Generator({ auditOnlyLaunch = false }: { auditOnlyLaunch
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="flex h-12 shrink-0 items-center gap-3 border-b border-stone-100 bg-white px-4 md:h-14">
           <Button variant="ghost" size="sm" className="min-[1200px]:hidden" aria-label="打开会话导航" onClick={() => setMobileSheet('history')}>菜单</Button>
-          <div className="min-w-0 flex-1"><p className="truncate text-sm font-semibold">{editorialSession?.candidate?.title || generatedTitle || '新创作'}</p><p className="text-xs text-stone-500">{persistenceConflict ? '保存失败' : savePending ? '保存中' : '已保存'}</p></div>
+          <div className="min-w-0 flex-1"><p className="truncate text-sm font-semibold" title={editorialSession?.candidate?.title || generatedTitle || '新创作'}>{editorialSession?.candidate?.title || generatedTitle || '新创作'}</p><p className="text-xs text-stone-500">{persistenceConflict ? '保存失败' : savePending ? '保存中' : '已保存'}</p></div>
           {auditOnlyMode && <Button variant="outline" size="sm" disabled={loading} onClick={continueWriting}>继续写作</Button>}
           <Button variant="outline" size="sm" onClick={() => { setPreviewOpen(true); if (!previewAvailable) setWorkspaceTab(auditRecords.length ? 'audit' : 'check'); if (window.innerWidth < 1024) setMobileSheet('workspace'); }}>工作台</Button>
         </header>

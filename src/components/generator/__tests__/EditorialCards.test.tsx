@@ -204,7 +204,7 @@ describe('delivery status sections', () => {
     expect(screen.getByText('改写预算已用尽')).toBeInTheDocument();
     expect(screen.getAllByText(/编辑已知悉并选择继续/).length).toBeGreaterThan(0);
     expect(screen.getByText('Agent 诊断')).toBeInTheDocument();
-    expect(screen.getByText(/缺少依据/)).toBeInTheDocument();
+    expect(screen.getByText('素材状态缺少依据')).toBeInTheDocument();
     expect(screen.getByText('待补事项').className).toContain('text-sm');
     expect(screen.getByText('待补事项').className).toContain('font-semibold');
     expect(screen.getByText('待补事项').className).toContain('text-stone-900');
@@ -246,6 +246,17 @@ describe('delivery status sections', () => {
     expect(screen.getAllByText('会阻止成稿')).toHaveLength(2);
     expect(screen.getByText(/诊断码：invalid_artifact/)).toBeInTheDocument();
     expect(screen.getByText(/诊断码：unsafe_fact_snapshot/)).toBeInTheDocument();
+  });
+
+  it('groups repeated diagnostic codes behind a collapsed Chinese summary', () => {
+    const session = uiReady();
+    session.agentDiagnostics = ['a', 'b', 'c'].map((owner, index) => ({ owner, code: 'requirement_is_output_or_source_task', message: 'Missing-value directive ' + index, refs: [] }));
+    const onResolve = vi.fn();
+    render(<EditorialStatusPanel session={session} onStopAction={vi.fn()} onResolveDiagnostic={onResolve} />);
+    const title = screen.getByText('缺少写作素材 ×3');
+    expect(title.closest('details')).not.toHaveAttribute('open');
+    fireEvent.click(screen.getByRole('button', { name: '编辑明确处理此诊断' }));
+    expect(onResolve.mock.calls.map(call => call[0])).toEqual(['a', 'b', 'c']);
   });
 
   it('leaves stopped-run presentation to the run card and retains diagnostic details', () => {

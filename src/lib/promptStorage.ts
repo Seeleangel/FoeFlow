@@ -51,14 +51,14 @@ export const DEFAULT_PROMPTS: PromptTemplates = {
 {
   "coverage": [
     {"ruleId":"typo","verdict":"fail","evidence":"原文为「登陆校园活动平台」，应为「登录」"},
-    {"ruleId":"punctuation","verdict":"pass","evidence":"逐项检查后未发现标点错误"}
+    {"ruleId":"punctuation","verdict":"pass"}
   ],
   "issues": [
     {"ruleId":"typo","dimension":"text","severity":"high","excerpt":"登陆校园活动平台","message":"...","suggestion":"..."}
   ]
 }
 
-coverage 必须逐条覆盖所有启用规则，verdict 只能为 pass 或 fail，evidence 必须给出该规则的具体判定依据；没有问题的规则也要输出 pass 及依据。coverage 是过程记录，最终问题仍以 issues 为准，fail 必须有对应 issue，pass 不得出现在 issues 中。
+coverage 必须逐条覆盖所有启用规则，verdict 只能为 pass 或 fail。pass 只保留 ruleId 与 verdict，不写 evidence，不写解释；fail 才用一句话 evidence 给出具体判定依据，并保留对应 issue。coverage 是过程记录，最终问题仍以 issues 为准，fail 必须有对应 issue，pass 不得出现在 issues 中。
 
 每个问题必须填写 ruleId，取值只能是对应审核规则冒号前的 id；无法归属时填 null。
 excerpt 必填，必须是从推文原文逐字复制的连续片段，禁止写解释、禁止改写、禁止概括。
