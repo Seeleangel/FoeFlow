@@ -26,13 +26,14 @@ interface Options {
   concurrency: number;
   retries: number;
   repeat: number;
+  promptFile?: string;
 }
 
 export function parseArgs(argv: string[]): Options {
   let mock = false;
   let compare: [string, string] | undefined;
   const values: Record<string, string> = {};
-  const valueFlags = new Set(['golden', 'output', 'modelName', 'apiUrl', 'concurrency', 'retries', 'repeat', 'rescore']);
+  const valueFlags = new Set(['golden', 'output', 'modelName', 'apiUrl', 'concurrency', 'retries', 'repeat', 'rescore', 'promptFile']);
   for (let index = 0; index < argv.length; index++) {
     const flag = argv[index];
     if (flag === '--mock') { mock = true; continue; }
@@ -66,6 +67,7 @@ export function parseArgs(argv: string[]): Options {
     concurrency,
     retries,
     repeat,
+    promptFile: values.promptFile,
   };
 }
 
@@ -100,18 +102,22 @@ function mockTransport(articles: GoldenArticle[]): typeof fetch {
       message: issue.note,
       suggestion: '按人工标注修正',
     }));
+    const coverage = AUDIT_RULE_IDS.map(ruleId => {
+      const expected = article.expectedIssues.find(issue => issue.ruleId === ruleId);
+      return { ruleId, verdict: expected ? 'fail' : 'pass', evidence: expected ? expected.note : '逐项检查后未发现问题' };
+    });
     const promptTokens = article.text.length;
-    const completionTokens = issues.length * 25;
+    const completionTokens = coverage.length * 12 + issues.length * 25;
     return new Response(JSON.stringify({
       model: 'mock-model',
-      choices: [{ message: { content: JSON.stringify(issues) }, finish_reason: 'stop' }],
+      choices: [{ message: { content: JSON.stringify({ coverage, issues }) }, finish_reason: 'stop' }],
       usage: { prompt_tokens: promptTokens, completion_tokens: completionTokens, total_tokens: promptTokens + completionTokens },
     }), { status: 200, headers: { 'Content-Type': 'application/json' } });
   };
 }
 
-async function runArticle(article: GoldenArticle, options: Options, apiKey: string, repeatIndex: number): Promise<AuditRun> {
-  const prompt = await buildAuditPrompt(article.text, [...AUDIT_RULE_IDS], DEFAULT_PROMPTS.auditPrompt);
+async function runArticle(article: GoldenArticle, options: Options, apiKey: string, repeatIndex: number, promptTemplate: string): Promise<AuditRun> {
+  const prompt = await buildAuditPrompt(article.text, [...AUDIT_RULE_IDS], promptTemplate);
   let attempts = 0;
   for (attempts = 1; attempts <= options.retries + 1; attempts++) {
     try {
@@ -153,7 +159,7 @@ async function runArticle(article: GoldenArticle, options: Options, apiKey: stri
   throw new Error('unreachable');
 }
 
-async function runBatch(articles: GoldenArticle[], options: Options, apiKey: string): Promise<AuditRun[]> {
+async function runBatch(articles: GoldenArticle[], options: Options, apiKey: string, promptTemplate: string): Promise<AuditRun[]> {
   const jobs = articles.flatMap(article => Array.from({ length: options.repeat }, (_, index) => ({ article, repeatIndex: index + 1 })));
   const runs = new Array<AuditRun>(jobs.length);
   let nextIndex = 0;
@@ -161,7 +167,7 @@ async function runBatch(articles: GoldenArticle[], options: Options, apiKey: str
     while (nextIndex < jobs.length) {
       const index = nextIndex++;
       const job = jobs[index];
-      runs[index] = await runArticle(job.article, options, apiKey, job.repeatIndex);
+      runs[index] = await runArticle(job.article, options, apiKey, job.repeatIndex, promptTemplate);
     }
   });
   await Promise.all(workers);
@@ -204,11 +210,13 @@ export async function main(argv: string[], env: Record<string, string | undefine
   }
   const apiKey = options.mock ? 'mock-only' : env.ECNU_API_KEY || '';
   if (!options.mock && !apiKey) throw new Error('credential_required_in_environment');
+  const promptTemplate = options.promptFile ? await readFile(resolve(options.promptFile), 'utf8') : DEFAULT_PROMPTS.auditPrompt;
+  if (!promptTemplate.trim()) throw new Error('invalid_prompt');
   const originalFetch = globalThis.fetch;
   if (options.mock) globalThis.fetch = mockTransport(articles);
   let runs: AuditRun[];
   try {
-    runs = await runBatch(articles, options, apiKey);
+    runs = await runBatch(articles, options, apiKey, promptTemplate);
   } finally {
     if (options.mock) globalThis.fetch = originalFetch;
   }
@@ -218,8 +226,8 @@ export async function main(argv: string[], env: Record<string, string | undefine
     createdAt: new Date().toISOString(),
     mode: options.mock ? 'mock' : 'real',
     prompt: {
-      id: 'DEFAULT_PROMPTS.auditPrompt',
-      sha256: createHash('sha256').update(DEFAULT_PROMPTS.auditPrompt).digest('hex'),
+      id: options.promptFile ?? 'DEFAULT_PROMPTS.auditPrompt',
+      sha256: createHash('sha256').update(promptTemplate).digest('hex'),
       year: new Date().getFullYear(),
     },
     goldenSha256,

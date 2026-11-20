@@ -11,7 +11,8 @@ describe('buildAuditPrompt', () => {
     expect(prompt).toContain('敏感词审查');
     expect(prompt).not.toContain('typo, sensitive_words');
     expect(prompt).toContain('这是一篇测试推文');
-    expect(prompt).toContain('纯 JSON 数组');
+    expect(prompt).toContain('"coverage"');
+    expect(prompt).toContain('"issues"');
   });
 });
 

@@ -33,3 +33,5 @@ coverage/
 /STYLE_LEARNING.md
 
 .foeflow/
+
+scripts/ui-*.png

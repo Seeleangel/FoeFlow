@@ -47,16 +47,24 @@ export const DEFAULT_PROMPTS: PromptTemplates = {
 
 ## 输出格式
 
-只返回纯 JSON 数组，禁止任何解释性文字、markdown 代码块、前后缀：
-[
-  {"ruleId":"typo","dimension":"text","severity":"high","excerpt":"登陆校园活动平台","message":"...","suggestion":"..."}
-]
+必须逐条完成所有启用规则的判定，不允许通读后直接返回空结果。先输出 coverage，再输出 issues。只返回一个 JSON 对象，禁止任何解释性文字、markdown 代码块、前后缀：
+{
+  "coverage": [
+    {"ruleId":"typo","verdict":"fail","evidence":"原文为「登陆校园活动平台」，应为「登录」"},
+    {"ruleId":"punctuation","verdict":"pass","evidence":"逐项检查后未发现标点错误"}
+  ],
+  "issues": [
+    {"ruleId":"typo","dimension":"text","severity":"high","excerpt":"登陆校园活动平台","message":"...","suggestion":"..."}
+  ]
+}
+
+coverage 必须逐条覆盖所有启用规则，verdict 只能为 pass 或 fail，evidence 必须给出该规则的具体判定依据；没有问题的规则也要输出 pass 及依据。coverage 是过程记录，最终问题仍以 issues 为准，fail 必须有对应 issue，pass 不得出现在 issues 中。
 
 每个问题必须填写 ruleId，取值只能是对应审核规则冒号前的 id；无法归属时填 null。
 excerpt 必填，必须是从推文原文逐字复制的连续片段，禁止写解释、禁止改写、禁止概括。
 正例：原文为「请登陆校园活动平台报名」时，excerpt 写「登陆校园活动平台」。
 反例（禁止）：excerpt = "「登陆」为错别字，此处应使用「登录」"；这是解释性文字，不是原文片段。
-message 和 suggestion 中禁止出现英文双引号 "，用中文引号「」或单引号 ' 替代。如果未发现任何问题，只返回：[]
+message 和 suggestion 中禁止出现英文双引号 "，用中文引号「」或单引号 ' 替代。如果未发现任何问题，issues 返回：[]
 
 ## 推文内容
 

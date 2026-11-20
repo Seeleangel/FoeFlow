@@ -56,8 +56,15 @@ export interface AuditRecord {
   createdAt: number;
 }
 
+export interface AuditRuleCoverage {
+  ruleId: string | null;
+  verdict: 'pass' | 'fail';
+  evidence: string;
+}
+
 export interface AuditResult {
   issues: AuditIssue[];
+  coverage?: AuditRuleCoverage[];
   parseStatus?: 'ok' | 'degraded' | 'failed';
   filteredOutCount?: number;
   unknownValueCount?: number;

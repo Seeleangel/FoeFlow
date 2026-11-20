@@ -80,4 +80,15 @@ describe('parseAuditResult', () => {
     expect(result.issues).toEqual([]);
     expect(result.rawResponse).toBe('{"status":"done"}');
   });
+
+  it('should preserve per-rule coverage separately from the final issues array', () => {
+    const result = parseAuditResult(JSON.stringify({
+      coverage: [{ ruleId: 'typo', verdict: 'fail', evidence: '登陆为错别字' }, { ruleId: 'punctuation', verdict: 'pass', evidence: '未发现标点错误' }],
+      issues: [{ ruleId: 'typo', dimension: 'text', severity: 'medium', excerpt: '登陆平台', message: '用词错误', suggestion: '改为登录' }],
+    }));
+    expect(result.coverage).toHaveLength(2);
+    expect(result.coverage?.[1]).toEqual({ ruleId: 'punctuation', verdict: 'pass', evidence: '未发现标点错误' });
+    expect(result.issues).toHaveLength(1);
+    expect(result.issues[0].location).toBe('登陆平台');
+  });
 });

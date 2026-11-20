@@ -70,9 +70,10 @@ function repairUnescapedQuotes(json: string): string {
 }
 
 export function parseAuditResult(raw: string): AuditResult {
-  // 1. 尝试提取最外层 JSON 数组（兼容前后有废话或 markdown 的情况）
+  // 1. 兼容 coverage+issues 对象、原 issues 数组及 markdown 包装
+  const objectMatch = raw.trimStart().startsWith('{') ? raw.match(/\{[\s\S]*\}/) : raw.match(/\{\s*"coverage"[\s\S]*\}/);
   const arrayMatch = raw.match(/\[[\s\S]*\]/);
-  const candidate = arrayMatch ? arrayMatch[0] : raw;
+  const candidate = objectMatch ? objectMatch[0] : arrayMatch ? arrayMatch[0] : raw;
 
   // 2. 清理 markdown 代码块标记
   const cleaned = candidate
@@ -95,12 +96,20 @@ export function parseAuditResult(raw: string): AuditResult {
     }
   }
 
-  if (!Array.isArray(parsed)) {
+  const items = Array.isArray(parsed) ? parsed : parsed && typeof parsed === 'object' && Array.isArray((parsed as { issues?: unknown }).issues) ? (parsed as { issues: Record<string, unknown>[] }).issues : undefined;
+  if (!items) {
     return { issues: [], parseStatus: 'failed', rawResponse: raw };
   }
+  const coverage = !Array.isArray(parsed) && Array.isArray((parsed as { coverage?: unknown }).coverage)
+    ? (parsed as { coverage: Record<string, unknown>[] }).coverage.filter(item => item && typeof item === 'object').map(item => ({
+      ruleId: typeof item.ruleId === 'string' && AUDIT_RULE_ID_SET.has(item.ruleId) ? item.ruleId : null,
+      verdict: item.verdict === 'fail' ? 'fail' as const : 'pass' as const,
+      evidence: typeof item.evidence === 'string' ? item.evidence : '',
+    }))
+    : undefined;
 
   let unknownValueCount = 0;
-  const issues = withAuditIssueIds(parsed.map((item) => {
+  const issues = withAuditIssueIds(items.map((item) => {
     const severityKey = String(item.severity ?? '').toLowerCase();
     const dimensionKey = String(item.dimension ?? '').toLowerCase();
     const severity = SEVERITY_ALIASES[severityKey] ?? 'high';
@@ -130,6 +139,7 @@ export function parseAuditResult(raw: string): AuditResult {
     parseStatus,
     filteredOutCount: issues.length - filteredIssues.length,
     unknownValueCount,
+    ...(coverage ? { coverage } : {}),
     ...(parseStatus === 'degraded' ? { rawResponse: raw } : {}),
   };
 }
