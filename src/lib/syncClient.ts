@@ -5,7 +5,7 @@ const IDS: Record<string, string> = {
   user_articles: 'id', generated_drafts: 'id', audit_records: 'id', style_templates: 'id',
   golden_candidates: 'audit_id', analytics_events: 'event_id', agent_runs: 'run_id', settings: 'key',
 };
-const SETTING_KEYS = new Set(['modelName', 'brandColor', 'enabledAuditRules', 'hasSeenWelcome', 'pricingJson']);
+const SETTING_KEYS = new Set(['modelName', 'brandColor', 'enabledAuditRules', 'hasSeenWelcome', 'pricingJson', 'agentRuntime']);
 const FORBIDDEN_SYNC_FIELDS = new Set(['apiKey', 'imapAuthCode', 'audit_draft', 'generator-session', 'imap_emails', 'account_id', 'accountId', 'workspace_id', 'workspaceId', 'authCode', 'password_hash', 'sealed_config']);
 const withoutForbiddenSyncFields = (data: Record<string, unknown>) => Object.fromEntries(Object.entries(data).filter(([key]) => !FORBIDDEN_SYNC_FIELDS.has(key)));
 

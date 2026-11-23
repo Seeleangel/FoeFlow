@@ -45,11 +45,22 @@ async function drafts(page) {
 
 const A = await makeClient();
 const B = await makeClient();
+await A.evaluate(async () => {
+  const { saveAgentRuntimeMode } = await import('/foeflow/src/lib/settingsStorage.ts');
+  await saveAgentRuntimeMode('loop');
+});
 await saveDraft(A, '初稿');
 await sync(A);
 await sync(B);
 console.log('B_PULL', JSON.stringify(await drafts(B)));
 if (!(await drafts(B)).includes('初稿')) throw new Error('initial_pull_missing');
+const syncedRuntime = await B.evaluate(async () => {
+  const { getAgentRuntimeMode } = await import('/foeflow/src/lib/agentRuntimeMode.ts');
+  const { loadSettings } = await import('/foeflow/src/lib/settingsStorage.ts');
+  return { active: getAgentRuntimeMode(), stored: (await loadSettings()).agentRuntime };
+});
+if (syncedRuntime.active !== 'loop' || syncedRuntime.stored !== 'loop') throw new Error('agent_runtime_sync_missing');
+console.log('RUNTIME_SYNC_OK', JSON.stringify(syncedRuntime));
 await saveDraft(A, 'A 版本');
 await sync(A);
 await saveDraft(B, 'B 版本');

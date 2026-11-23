@@ -108,6 +108,7 @@ export interface AppSettings {
   imapAuthCode?: string;
   imapPollInterval?: number;
   pricingJson?: string;
+  agentRuntime?: 'legacy' | 'loop';
 }
 
 export interface EmailMessage {

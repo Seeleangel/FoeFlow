@@ -7,8 +7,10 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Skeleton } from '@/components/ui/skeleton';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Key, Save, Palette, BookOpen, Info, Sparkles, Shield, Library, Mail } from 'lucide-react';
-import { loadSettings, saveSettings } from '@/lib/settingsStorage';
+import { loadSettings, saveAgentRuntimeMode, saveSettings } from '@/lib/settingsStorage';
+import { setAgentRuntimeMode, type AgentRuntimeMode } from '@/lib/agentRuntimeMode';
 import { showToast } from '@/components/ui/toaster';
 import type { AppSettings } from '@/types';
 import { track } from '@/lib/analytics';
@@ -93,7 +95,7 @@ export default function Settings({ onOpenMailbox }: { onOpenMailbox?: () => void
 
   useEffect(() => {
     loadSettings()
-      .then(setSettings)
+      .then(updated => { setSettings(updated); setAgentRuntimeMode(updated.agentRuntime ?? 'legacy'); })
       .finally(() => setLoading(false));
   }, []);
 
@@ -110,6 +112,9 @@ export default function Settings({ onOpenMailbox }: { onOpenMailbox?: () => void
     setSyncBusy(true);
     try {
       const report = await db.sync();
+      const updated = await loadSettings();
+      setSettings(updated);
+      setAgentRuntimeMode(updated.agentRuntime ?? 'legacy');
       await track('sync_completed', report).catch(console.error);
       await loadSyncStatus();
       showToast('同步完成', 'success');
@@ -216,6 +221,25 @@ export default function Settings({ onOpenMailbox }: { onOpenMailbox?: () => void
           <span className="text-xs text-stone-500">测试会发送一条短请求，不会保存设置。</span>
         </div>
       )}
+
+      <section className="mb-8 rounded-lg border border-stone-200 bg-white p-5">
+        <h2 className="text-base font-semibold text-stone-900">Agent 运行模式</h2>
+        <div className="mt-3 space-y-2">
+          <Label htmlFor="agent-runtime">新运行使用</Label>
+          <Select value={settings.agentRuntime ?? 'legacy'} onValueChange={value => {
+            const mode = value as AgentRuntimeMode;
+            setSettings({ ...settings, agentRuntime: mode });
+            void saveAgentRuntimeMode(mode).catch(() => showToast('运行模式已生效，但保存失败，请重试', 'error'));
+          }}>
+            <SelectTrigger id="agent-runtime" aria-label="Agent 运行模式" className="w-full"><SelectValue>{settings.agentRuntime === 'loop' ? 'loop · 通用对话流' : 'legacy · 旧流程'}</SelectValue></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="loop">loop · 通用对话流</SelectItem>
+              <SelectItem value="legacy">legacy · 旧流程</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+        <p className="mt-3 text-sm leading-relaxed text-stone-600">loop 使用自然语言与结构化工具循环；legacy 使用原有分阶段控制器。只影响新运行，旧会话数据不变。选择后立即保存并生效。</p>
+      </section>
 
       <section className="mb-8 rounded-lg border border-stone-200 bg-white p-5">
         <h2 className="text-base font-semibold text-stone-900">云端同步</h2>

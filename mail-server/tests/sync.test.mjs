@@ -50,4 +50,8 @@ test('sync preserves concurrent drafts, retries batches, applies tombstones, and
   assert.equal(wrongId.status, 400);
   const publicRows = await (await request('/foeflow/sync/pull?cursor=0', { cookie: b, method: 'GET' })).json();
   assert.equal(publicRows.changes.some(item => item.table === 'settings' && item.id === 'apiKey'), false);
+  const runtime = await request('/foeflow/sync/push', { cookie: a, body: { batchId: 'batch-a-runtime', changes: [{ table: 'settings', id: 'agentRuntime', baseRev: 0, data: { key: 'agentRuntime', value: 'loop' }, deleted: false }] } });
+  assert.equal(runtime.status, 200);
+  const syncedRuntime = await (await request('/foeflow/sync/pull?cursor=0', { cookie: b, method: 'GET' })).json();
+  assert.equal(syncedRuntime.changes.find(item => item.table === 'settings' && item.id === 'agentRuntime').data.value, 'loop');
 });

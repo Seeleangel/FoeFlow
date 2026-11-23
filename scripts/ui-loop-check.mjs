@@ -7,7 +7,6 @@ const cookie = auth.headers()['set-cookie'].split(';')[0].split('=');
 const browser = await chromium.launch();
 const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
 await context.addCookies([{ name: cookie[0], value: cookie[1], url: base }]);
-await context.addInitScript(() => localStorage.setItem('foeflow-agent-runtime', 'loop'));
 const page = await context.newPage();
 page.on('pageerror', error => console.log('PAGEERROR', error.message));
 page.on('console', message => { if (message.type() === 'error') console.log('CONSOLE', message.text()); });
@@ -45,6 +44,23 @@ console.log('LOOP_START_BODY', (await page.locator('body').innerText()).slice(0,
 await page.getByRole('button', { name: '创作 Agent', exact: true }).waitFor({ timeout: 30000 });
 const welcome = page.getByRole('button', { name: /开始使用|关闭|知道了/ });
 if (await welcome.count()) await welcome.first().click().catch(() => {});
+await page.getByRole('button', { name: '设置', exact: true }).click();
+const runtimeTrigger = page.getByLabel('Agent 运行模式', { exact: true });
+await runtimeTrigger.waitFor({ timeout: 30000 });
+async function chooseRuntime(mode) {
+  await runtimeTrigger.click();
+  await page.getByRole('option', { name: mode === 'loop' ? 'loop · 通用对话流' : 'legacy · 旧流程', exact: true }).click();
+  await page.waitForFunction(value => localStorage.getItem('foeflow-agent-runtime') === value, mode);
+  await page.waitForFunction(async value => {
+    const { getDb } = await import('/foeflow/src/hooks/useDb.ts');
+    const rows = await (await getDb()).select("SELECT value FROM settings WHERE key = 'agentRuntime'", []);
+    return rows[0]?.value === value;
+  }, mode);
+}
+await chooseRuntime((await runtimeTrigger.innerText()).includes('loop') ? 'legacy' : 'loop');
+await chooseRuntime('loop');
+console.log('RUNTIME_SETTINGS_OK');
+await page.screenshot({ path: 'scripts/ui-runtime-settings.png', fullPage: true });
 await page.getByRole('button', { name: '创作 Agent', exact: true }).click();
 await page.getByRole('button', { name: '创作 Agent', exact: true }).click();
 const composer = page.getByLabel('写作需求或现有稿件');
