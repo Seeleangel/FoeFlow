@@ -28,6 +28,10 @@ test('model proxy requires session and fixed upstream, then enforces account rat
   const limited = await post('/foeflow/model/chat/completions');
   assert.equal(limited.status, 429);
   assert.deepEqual(await limited.json(), { error: 'slow_down' });
+  const registerIpA = await fetch(base + '/foeflow/mail/register', { method: 'POST', headers: { Origin: 'https://foeflow.test', 'Content-Type': 'application/json', 'X-FoeFlow-Client': '203.0.113.10' }, body: JSON.stringify({ username: 'ip-user-a1', password: 'fixture-password-only' }) });
+  assert.equal(registerIpA.status, 200);
+  const registerIpB = await fetch(base + '/foeflow/mail/register', { method: 'POST', headers: { Origin: 'https://foeflow.test', 'Content-Type': 'application/json', 'X-FoeFlow-Client': '203.0.113.11' }, body: JSON.stringify({ username: 'ip-user-b1', password: 'fixture-password-only' }) });
+  assert.equal(registerIpB.status, 200);
 });
 
 test('model proxy streams SSE with buffering disabled and aborts upstream on client disconnect', async (t) => {
@@ -96,4 +100,53 @@ test('model proxy hides upstream error bodies', async (t) => {
   const text = await response.text();
   assert.deepEqual(JSON.parse(text), { error: 'model_upstream_error' });
   assert.doesNotMatch(text, /SECRET-UPSTREAM-DETAIL/);
+});
+
+test('model proxy prefers X-FoeFlow-Api-Key over server key and falls back to server key when omitted', async (t) => {
+  const folder = mkdtempSync(join(tmpdir(), 'foeflow-model-user-key-'));
+  const authHeaders = [];
+  const server = createMailServer({
+    dbPath: join(folder, 'mail.sqlite'),
+    key: randomBytes(32),
+    origin: 'https://foeflow.test',
+    modelApiKey: 'default-server-key',
+    modelFetch: async (_url, options) => {
+      authHeaders.push(options.headers.Authorization);
+      return new Response('{"choices":[]}', { status: 200 });
+    },
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => { await new Promise(resolve => server.close(resolve)); rmSync(folder, { recursive: true, force: true }); });
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const register = await fetch(base + '/foeflow/mail/register', {
+    method: 'POST',
+    headers: { Origin: 'https://foeflow.test', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: 'custom-key-user', password: 'fixture-password-only' }),
+  });
+  const cookie = register.headers.getSetCookie()[0].split(';')[0];
+
+  const withCustomKey = await fetch(base + '/foeflow/model/chat/completions', {
+    method: 'POST',
+    headers: {
+      Origin: 'https://foeflow.test',
+      'Content-Type': 'application/json',
+      Cookie: cookie,
+      'X-FoeFlow-Api-Key': 'user-personal-key-123',
+    },
+    body: JSON.stringify({ model: 'ecnu-max' }),
+  });
+  assert.equal(withCustomKey.status, 200);
+  assert.equal(authHeaders[0], 'Bearer user-personal-key-123');
+
+  const withoutCustomKey = await fetch(base + '/foeflow/model/chat/completions', {
+    method: 'POST',
+    headers: {
+      Origin: 'https://foeflow.test',
+      'Content-Type': 'application/json',
+      Cookie: cookie,
+    },
+    body: JSON.stringify({ model: 'ecnu-max' }),
+  });
+  assert.equal(withoutCustomKey.status, 200);
+  assert.equal(authHeaders[1], 'Bearer default-server-key');
 });

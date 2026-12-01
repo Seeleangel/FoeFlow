@@ -399,7 +399,8 @@ export async function runEditorialController(options: ControllerOptions): Promis
       const raw = await ask('layout', { document: projected.document, instructions: '直接输出一个 article HTML；不得改写任何正文文字。' });
       try {
         if (!raw.includes('<')) throw new Error('invalid_layout');
-        stamp = createFreeLayoutStamp(raw, projected.document).layout;
+        const instructionText = [...s.evidence].reverse().find(record => record.kind === 'editor_message')?.text;
+        stamp = createFreeLayoutStamp(raw, projected.document, { preset: instructionText || 'editorial' }).layout;
       } catch {
         stamp = { ...renderPublicDocument(projected.document, getDefaultTheme()), repairCount: 1, fallbackReason: 'invalid_layout' as const };
       }

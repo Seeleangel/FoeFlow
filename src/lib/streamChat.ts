@@ -1,11 +1,25 @@
 import type { AuditUsage } from '@/types';
-import type { ModelCallRecord } from './editorialTypesV3';
+import type { ModelCallRecord } from '@/lib/editorialTypesV3';
+import { loadSettings } from '@/lib/settingsStorage';
+import { currentWebWorkspace } from '@/lib/webWorkspace';
+import { isWebApp } from '@/lib/platform';
+import { loadUserApiKey } from '@/lib/userApiKey';
 
 export interface StreamToolDefinition { type: 'function'; function: { name: string; description?: string; parameters?: Record<string, unknown> } }
 export interface StreamToolCall { index: number; id: string; name: string; arguments: string; parsedArguments?: unknown; status: 'streaming' | 'ready' | 'invalid' }
 export type StreamEvent = { type: 'text'; text: string } | { type: 'tool_calls'; toolCalls: StreamToolCall[] } | { type: 'finish'; finishReason: string | null };
+export type StreamChatContentPart =
+  | { type: 'text'; text: string }
+  | { type: 'image_url'; image_url: { url: string } };
+export interface StreamChatMessage {
+  role: 'system' | 'user' | 'assistant' | 'tool';
+  content: string | StreamChatContentPart[];
+  tool_calls?: { id: string; type: 'function'; function: { name: string; arguments: string } }[];
+  tool_call_id?: string;
+}
 export interface StreamChatRequest {
-  messages: { role: 'system' | 'user' | 'assistant' | 'tool'; content: string }[];
+  model?: string;
+  messages: StreamChatMessage[];
   tools?: StreamToolDefinition[]; tool_choice: 'auto'; stream: true; callId?: string; attempt?: number;
   onEvent?: (events: StreamEvent[]) => void;
   onModelCall?: (record: ModelCallRecord) => void;
@@ -39,11 +53,31 @@ function validSchema(schema: Record<string, unknown> | undefined, value: unknown
   return true;
 }
 
+async function resolveModelName(explicitModel?: string): Promise<string> {
+  const trimmed = explicitModel?.trim();
+  if (trimmed) return trimmed;
+  try {
+    const settings = await loadSettings();
+    return settings.modelName.trim() || 'ecnu-max';
+  } catch {
+    return 'ecnu-max';
+  }
+}
+
+async function cancelReaderQuietly(reader?: ReadableStreamDefaultReader<Uint8Array>): Promise<void> {
+  try {
+    await reader?.cancel();
+  } catch {
+    // ignore reader cancellation error
+  }
+}
+
 /** POST/SSE adapter. Tool arguments are parsed, validated and executed only after the final event. */
 export async function streamChat(request: StreamChatRequest, signal: AbortSignal): Promise<StreamChatResult> {
   const callId = request.callId ?? crypto.randomUUID(), startedAt = Date.now(), startedIso = new Date(startedAt).toISOString();
+  const resolvedModel = await resolveModelName(request.model);
   const textParts: string[] = [], calls = new Map<number, StreamToolCall>();
-  let finishReason: string | null = null, firstTokenMs: number | null = null, usage: AuditUsage | null = null, modelName: string | null = null;
+  let finishReason: string | null = null, firstTokenMs: number | null = null, usage: AuditUsage | null = null, modelName: string | null = resolvedModel;
   let interrupted: StreamChatResult['interrupted'];
   const events: StreamEvent[] = [];
   let frame: number | ReturnType<typeof setTimeout> | undefined;
@@ -51,8 +85,7 @@ export async function streamChat(request: StreamChatRequest, signal: AbortSignal
     frame = undefined;
     if (!events.length || !request.onEvent) return;
     const batch = events.splice(0, events.length);
-    if (typeof requestAnimationFrame === 'function') request.onEvent(batch);
-    else request.onEvent(batch);
+    request.onEvent(batch);
   };
   const schedule = (event: StreamEvent) => {
     events.push(event);
@@ -63,12 +96,26 @@ export async function streamChat(request: StreamChatRequest, signal: AbortSignal
   const toolSnapshot = () => [...calls.values()].sort((a, b) => a.index - b.index).map(call => ({ ...call }));
   const fetchImpl = request.fetchImpl ?? fetch;
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
-  const abort = () => { void reader?.cancel().catch(() => {}); };
+  const abort = () => { void cancelReaderQuietly(reader); };
   signal.addEventListener('abort', abort, { once: true });
   try {
-    const response = await fetchImpl(request.endpoint ?? (import.meta.env.BASE_URL + 'model/chat/completions'), {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'same-origin', signal,
-      body: JSON.stringify({ messages: request.messages, tools: request.tools, tool_choice: request.tool_choice, stream: true }),
+    const endpoint = request.endpoint ?? (import.meta.env.BASE_URL + 'model/chat/completions');
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    const isLocalProxy = isWebApp && endpoint.startsWith('/');
+    if (isLocalProxy) headers['X-FoeFlow-Workspace'] = currentWebWorkspace() ?? '';
+    const userApiKey = loadUserApiKey();
+    if (userApiKey) {
+      if (isLocalProxy) headers['X-FoeFlow-Api-Key'] = userApiKey;
+      else headers['Authorization'] = `Bearer ${userApiKey}`;
+    }
+    const response = await fetchImpl(endpoint, {
+      method: 'POST', headers, credentials: 'same-origin', signal,
+      body: JSON.stringify({
+        model: resolvedModel,
+        messages: request.messages,
+        ...(request.tools?.length ? { tools: request.tools, tool_choice: request.tool_choice } : {}),
+        stream: true,
+      }),
     });
     if (!response.ok) throw new Error('model_upstream_error_' + response.status);
     if (!response.body) throw new Error('empty_stream');
@@ -127,7 +174,7 @@ export async function streamChat(request: StreamChatRequest, signal: AbortSignal
       if (validateCall(call)) continue;
       call.status = 'streaming';
       const repaired = await (request.repairToolCall ?? (async invalid => {
-        const correction = await streamChat({ messages: [...request.messages, { role: 'system', content: '工具参数不符合 Schema。只返回修正后的完整 arguments JSON，不要解释。' }, { role: 'user', content: invalid.arguments }], tool_choice: 'auto', stream: true, callId: invalid.id + ':repair', fetchImpl: request.fetchImpl, endpoint: request.endpoint }, signal);
+        const correction = await streamChat({ model: resolvedModel, messages: [...request.messages, { role: 'system', content: '工具参数不符合 Schema。只返回修正后的完整 arguments JSON，不要解释。' }, { role: 'user', content: invalid.arguments }], tool_choice: 'auto', stream: true, callId: invalid.id + ':repair', fetchImpl: request.fetchImpl, endpoint: request.endpoint }, signal);
         return correction.text;
       }))(call);
       call.arguments = repaired;
@@ -143,6 +190,11 @@ export async function streamChat(request: StreamChatRequest, signal: AbortSignal
     quarantinedCount: toolCalls.filter(call => call.status === 'invalid').length, errorCodes: interrupted ? [interrupted] : [],
     usage, latencyMs: endedAt - startedAt, firstTokenMs: firstTokenMs ?? undefined, protocol: 'sse', finishReason, interrupted,
   };
-  if (!finalizedCalls.has(callId)) { finalizedCalls.add(callId); request.onModelCall?.(record); }
+  if (!finalizedCalls.has(callId)) {
+    const oldestCallId = finalizedCalls.values().next().value;
+    if (finalizedCalls.size >= 200 && oldestCallId !== undefined) finalizedCalls.delete(oldestCallId);
+    finalizedCalls.add(callId);
+    request.onModelCall?.(record);
+  }
   return { callId, text: textParts.join(''), toolCalls, usage, latencyMs: endedAt - startedAt, firstTokenMs, finishReason, interrupted, modelName };
 }

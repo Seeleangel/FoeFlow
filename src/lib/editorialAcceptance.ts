@@ -40,21 +40,31 @@ export function hasConsumedLibraryFacts(s: EditorialSession, claims = resolveFac
   return claims.some(claim => claim.epistemic === 'supported' && claim.visibility === 'public' && claim.refs.some(ref => consumed.has(ref.evidenceId) && s.evidence.find(evidence => evidence.id === ref.evidenceId)?.kind === 'library'));
 }
 
+function nodeVisibleText(node: Element): string {
+  const clone = node.cloneNode(true) as HTMLElement;
+  for (const decor of clone.querySelectorAll('[data-xiumi-decor="true"]')) decor.remove();
+  return clone.textContent ?? '';
+}
+
 /** The final renderer must preserve every block's visible text; position checks use actual p elements. */
 function renderedBlocks(s: EditorialSession, layout: LayoutStamp): { first?: string; valid: boolean } {
   if (!s.candidate || layout.contentHash !== s.candidate.contentHash || layout.htmlHash !== hashText(layout.html) || typeof DOMParser === 'undefined') return { valid: false };
   const root = new DOMParser().parseFromString(layout.html, 'text/html');
   const rendered = [...root.querySelectorAll('[data-editorial-block]')];
   const blocks = publicArtifactBlocks(s.candidate);
-  const unsafe = root.querySelector('script,style,img,iframe,form,input,button,object,embed,link,base') || [...root.body.querySelectorAll<HTMLElement>('*')].some(node => node.hidden || node.style.display === 'none' || node.style.visibility === 'hidden' || node.style.opacity === '0' || [...node.attributes].some(attr => /^on/i.test(attr.name)));
+  const unsafeImg = [...root.querySelectorAll('img')].some(img => !img.closest('figure[data-xiumi-figure="true"]'));
+  const unsafe = unsafeImg || root.querySelector('script,style,iframe,form,input,button,object,embed,link,base') || [...root.body.querySelectorAll<HTMLElement>('*')].some(node => node.hidden || node.style.display === 'none' || node.style.visibility === 'hidden' || node.style.opacity === '0' || [...node.attributes].some(attr => /^on/i.test(attr.name)));
   const article = root.querySelector('article');
   const theme = getAllThemes().find(theme => theme.name === layout.themeId);
   let canonical = layout.themeId === 'free-html' && layout.themeVersion === 'v1' && article?.getAttribute('data-layout') === 'free-html' && xiumiViolations(layout.html).length === 0;
   if (layout.themeId !== 'free-html') try { const expected = theme && renderPublicDocument(projectPublicArtifact(s.candidate), theme); canonical = !!expected && expected.html === layout.html && expected.themeVersion === layout.themeVersion; } catch { /* fail closed */ }
-  const valid = canonical && !unsafe && !!article && article.children.length === blocks.length + 1 && rendered.length === blocks.length && rendered.every((node, i) => node.getAttribute('data-editorial-block') === blocks[i].id && normalized(node.textContent ?? '') === normalized(blocks[i].text)) && normalized(root.body.textContent ?? '') === normalized(s.candidate.title + blocks.map(b => visibleBlockText(b.text)).join(''));
+  const blockChildren = article ? [...article.children].filter(child => !child.hasAttribute('data-xiumi-figure') && !child.hasAttribute('data-xiumi-decor')) : [];
+  const bodyClone = root.body.cloneNode(true) as HTMLElement;
+  for (const fig of bodyClone.querySelectorAll('figure[data-xiumi-figure="true"], [data-xiumi-decor="true"]')) fig.remove();
+  const valid = canonical && !unsafe && Boolean(article) && blockChildren.length === blocks.length + 1 && rendered.length === blocks.length && rendered.every((node, i) => node.getAttribute('data-editorial-block') === blocks[i].id && normalized(nodeVisibleText(node)) === normalized(blocks[i].text)) && normalized(bodyClone.textContent ?? '') === normalized(s.candidate.title + blocks.map(b => visibleBlockText(b.text)).join(''));
   const firstBlock = blocks.find(b => b.kind === 'paragraph');
-  const first = root.querySelector('article p');
-  return { valid, first: first && firstBlock && first.getAttribute('data-editorial-block') === firstBlock.id ? first.textContent ?? '' : undefined };
+  const first = root.querySelector('article p[data-editorial-block]') ?? root.querySelector('article p');
+  return { valid, first: first && firstBlock && first.getAttribute('data-editorial-block') === firstBlock.id ? nodeVisibleText(first) : undefined };
 }
 export function validateAcceptance(s: EditorialSession, layout?: LayoutStamp): GateReport {
   const checks: GateCheck[] = []; const inputKey = currentInputKey(s); const result = resolveFacts(s); const blockers = new Set<string>();

@@ -1,25 +1,33 @@
 import { createSessionPersistence } from '@/lib/generatorSessionPersistence';
-import { applyEditorVerification } from '@/lib/editorialControls';
 import { safeArticleHtml } from '@/lib/safeArticleHtml';
 import { downloadBlob } from '@/lib/browserImage';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useAgentRun } from '@/hooks/useAgentRun';
 import { useEditorialSession } from '@/hooks/useEditorialSession';
 import { deferGaps } from '@/lib/editorialState';
-import { currentInputKey, hashText, type EditorialOutcome, type EditorialSession } from '@/lib/editorialTypes';
+import { currentInputKey, type EditorialHandoff, type EditorialOutcome, type EditorialSession, type SessionImageItem, type ToolResult } from '@/lib/editorialTypes';
 import { editorialPreviewFields, requireConfirmedOutput, exportPublicDocumentToDocx } from '@/lib/editorialOutput';
-import { formatQuestionBubble } from '@/lib/editorialGaps';
 import { planStopAction } from '@/lib/editorialStopActions';
-import type { AnswerChoice, StopAction } from '@/lib/editorialTypesV3';
-import { resolveEditorDiagnostic } from '@/lib/editorialFacts';
-import { applyEditorTaskPatch } from '@/lib/editorialTask';
+import type { AgentRunEvent, AnswerChoice, StopAction } from '@/lib/editorialTypesV3';
 import { editorialStopExplanation } from '@/lib/editorialStatus';
-import { runEditorialAgent, type EditorialHandoff } from '@/lib/editorialAgent';
+import {
+  insertSessionImageAtBlock,
+  removeSessionFigure,
+  resolveDiagnosticInSession,
+  toggleSessionImages,
+  updateCandidateTextInSession,
+  uploadSessionImage,
+  verifyCriterionInSession,
+  waiveSourceInSession,
+  type CandidateTextPatch,
+} from '@/lib/generatorDomPatch';
 import { runAgentLoop } from '@/lib/agentLoop';
-import { getAgentRuntimeMode } from '@/lib/agentRuntimeMode';
 import { Button } from '@/components/ui/button';
+import { Badge } from '@/components/ui/badge';
+import { AgentAnimatedIcon } from '@/components/ui/agent-animated-icon';
 import { isAbortError } from '@/lib/agentRuntime';
 import { getAllTemplates } from '@/lib/libraryStorage';
+import { seedBuiltinArticles } from '@/lib/seedBuiltinArticles';
 import { seedBuiltinTemplates } from '@/lib/seedTemplates';
 import { exportToDocx } from '@/lib/wordExport';
 import { saveDraft, saveConfirmedEditorialDraft } from '@/lib/draftStorage';
@@ -27,7 +35,7 @@ import { AUTO_SAVE_DEBOUNCE_MS } from '@/lib/constants';
 import { track, contentHash } from '@/lib/analytics';
 import { deleteBusinessSession } from '@/lib/analyticsRetention';
 import { getAllAuditRecords, updateAuditFeedback } from '@/lib/auditStorage';
-import { classifyAuditOnlyIntent, prepareAuditOnlySession } from '@/lib/editorialAuditOnly';
+import { classifyAuditOnlyIntent, hasPastedArticleContent, prepareAuditOnlySession } from '@/lib/editorialAuditOnly';
 import { showToast } from '@/components/ui/toaster';
 import SessionNav from '@/components/generator/SessionNav';
 import ConversationPanel, { type RunHistoryEntry } from '@/components/generator/ConversationPanel';
@@ -40,6 +48,7 @@ import {
   getAllGeneratorSessions,
 } from '@/lib/generatorSessionStorage';
 import type { GeneratorSessionState, PersistedSessionBase } from '@/lib/generatorSessionStorage';
+import type { ChatMessageAttachment, ParsedAttachment } from '@/lib/fileAttachmentParser';
 import type { StyleTemplate } from '@/types';
 import type { AuditRecord } from '@/types';
 
@@ -48,9 +57,28 @@ interface ChatMessage {
   content: string;
   timestamp: Date;
   isHistorical?: boolean;
+  attachments?: ChatMessageAttachment[];
 }
 
-export default function Generator({ auditOnlyLaunch = false }: { auditOnlyLaunch?: boolean }) {
+function upsertRunTimelineEvent(runs: RunHistoryEntry[], runId: string, event: AgentRunEvent): RunHistoryEntry[] {
+  return runs.map(run => {
+    if (run.runId !== runId) return run;
+    const prev = run.timeline ?? [];
+    const existingIdx = prev.findIndex(e => e.seq === event.seq);
+    const nextTimeline = existingIdx >= 0 ? prev.map((e, i) => (i === existingIdx ? event : e)) : [...prev, event];
+    return { ...run, timeline: nextTimeline };
+  });
+}
+
+function updateRunCheckpointReport(runs: RunHistoryEntry[], runId: string, next: EditorialSession): RunHistoryEntry[] {
+  return runs.map(run => (run.runId === runId ? { ...run, report: next.lastRun, candidateRevision: next.candidate?.revision } : run));
+}
+
+function appendRunToolResult(runs: RunHistoryEntry[], runId: string, toolRes: ToolResult): RunHistoryEntry[] {
+  return runs.map(run => (run.runId === runId ? { ...run, events: [...run.events, toolRes] } : run));
+}
+
+export default function Generator({ auditOnlyLaunch = false, activePage = true }: { auditOnlyLaunch?: boolean; activePage?: boolean }) {
   const [auditOnlyMode, setAuditOnlyMode] = useState(auditOnlyLaunch);
   const [auditRecords, setAuditRecords] = useState<AuditRecord[]>([]);
   const [previewOpen, setPreviewOpen] = useState(false);
@@ -59,18 +87,21 @@ export default function Generator({ auditOnlyLaunch = false }: { auditOnlyLaunch
   const [mobileSheet, setMobileSheet] = useState<'history' | 'workspace' | null>(null);
   const [runHistory, setRunHistory] = useState<RunHistoryEntry[]>([]);
   const [pendingAuditText, setPendingAuditText] = useState<string | null>(null);
+  const pendingAuditAttachmentsRef = useRef<ParsedAttachment[] | undefined>(undefined);
   const [conflictOpen, setConflictOpen] = useState(false);
   const intentDecisionRef = useRef<'audit' | 'write' | null>(null);
   const panelStates = useRef(new Map<string, { open: boolean; tab: WorkspaceTab; dismissed: boolean }>());
   const [templates, setTemplates] = useState<StyleTemplate[]>([]);
-  const [selectedId, setSelectedId] = useState<string>('');
+  const [selectedId, setSelectedId] = useState('');
   // 仅保留创作 Agent 模式
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
   const [chatInput, setChatInput] = useState('');
   const [generatedText, setGeneratedText] = useState('');
   const [generatedHtml, setGeneratedHtml] = useState('');
   const [generatedTitle, setGeneratedTitle] = useState('');
-  const [loading, setLoading] = useState(false);
+  const [runningSessions, setRunningSessions] = useState<Record<string, boolean>>({});
+  const [completedSessions, setCompletedSessions] = useState<Record<string, boolean>>({});
+  const [localLoading, setLocalLoading] = useState(false);
   const [editorial, setEditorial] = useState<EditorialHandoff>();
   const [confirming, setConfirming] = useState(false);
   const [questionNotice, setQuestionNotice] = useState('');
@@ -78,16 +109,34 @@ export default function Generator({ auditOnlyLaunch = false }: { auditOnlyLaunch
   const sessionChanging = useRef(false);
   const { begin: beginChatRun, cancel: cancelChatRun } = useAgentRun();
   const [sessions, setSessions] = useState<Array<{ id: string; title: string; updatedAt: number }>>([]);
-  const [session, setSession] = useState<string>(`generator_${Date.now()}`);
+  const [session, setSession] = useState(`generator_${Date.now()}`);
+  const loading = Boolean(runningSessions[session]) || localLoading;
+  const deletedSessionsRef = useRef(new Set<string>());
+  const sessionControllersRef = useRef(new Map<string, AbortController>());
+  const sessionWritersRef = useRef(new Map<string, ReturnType<typeof createSessionPersistence>>());
+  const sessionSnapshotsRef = useRef(new Map<string, GeneratorSessionState>());
+  const runningSessionsRef = useRef(runningSessions);
+  runningSessionsRef.current = runningSessions;
   const editorialState = useEditorialSession(session);
   const editorialSession = editorialState.session;
   const activeQuestionBatch = editorialSession?.activeBatchId ? editorialSession.questionBatches?.find(batch => batch.id === editorialSession.activeBatchId && batch.status === 'active') : undefined;
   const [persistenceConflict,setPersistenceConflict]=useState(false);
   const [savePending,setSavePending]=useState(false);
-  const makePersistence=(id:string,base?:PersistedSessionBase)=>createSessionPersistence(id,base,()=>{setPersistenceConflict(true);cancelChatRun();setLoading(false);});
+  const getOrCreateWriter = (id: string, base?: PersistedSessionBase) => {
+    const existing = sessionWritersRef.current.get(id);
+    if (existing && !base) return existing;
+    const writer = createSessionPersistence(id, base, () => {
+      if (sessionRef.current === id && !deletedSessionsRef.current.has(id)) {
+        setPersistenceConflict(true);
+        sessionControllersRef.current.get(id)?.abort();
+        setRunningSessions(prev => ({ ...prev, [id]: false }));
+      }
+    });
+    sessionWritersRef.current.set(id, writer);
+    return writer;
+  };
   const persistenceRef=useRef<ReturnType<typeof createSessionPersistence>|null>(null);
-  if(!persistenceRef.current)persistenceRef.current=makePersistence(session);
-  const loadSessionOnMount=useRef<((id:string)=>Promise<void>)|undefined>(undefined);
+  persistenceRef.current = getOrCreateWriter(session);
   const sessionRef = useRef(session);
   sessionRef.current = session;
   const refreshAuditRecords = async (id = sessionRef.current) => {
@@ -111,16 +160,20 @@ export default function Generator({ auditOnlyLaunch = false }: { auditOnlyLaunch
           t = await getAllTemplates();
         }
         setTemplates(t);
+        await seedBuiltinArticles().catch(() => {});
 
-        // Load session history
+        // Preload session history snapshots
         const allSessions = await getAllGeneratorSessions();
         setSessions(allSessions.map((s) => ({ id: s.id, title: s.title, updatedAt: s.updatedAt })));
+        for (const s of allSessions) {
+          sessionSnapshotsRef.current.set(s.id, s.state);
+          getOrCreateWriter(s.id, s.persistedBase);
+        }
 
         // Default to a fresh new session — only select first template
         if (t.length > 0) {
           setSelectedId(t[0].id);
         }
-        if (allSessions.length && !auditOnlyLaunch) await loadSessionOnMount.current?.(allSessions[0].id);
 
       } catch (err) {
         console.error('[Generator] Failed to initialize:', err);
@@ -128,7 +181,7 @@ export default function Generator({ auditOnlyLaunch = false }: { auditOnlyLaunch
     };
 
     init();
-  }, []);
+  }, [auditOnlyLaunch]);
 
   const agentView=editorialSession ? editorialPreviewFields(editorialSession) : undefined;
   const snapshot = useMemo<GeneratorSessionState>(() => {
@@ -142,24 +195,53 @@ export default function Generator({ auditOnlyLaunch = false }: { auditOnlyLaunch
   }); }, [chatMessages, chatInput, generatedText, generatedHtml, generatedTitle, selectedId, editorial, editorialSession, runHistory]);
 
   const flushSave = async () => {
-    if (snapshot.messages.length || snapshot.generatedText || snapshot.editorialSession) await persistenceRef.current!.save(snapshot);
+    const currentId = sessionRef.current;
+    if (deletedSessionsRef.current.has(currentId)) return;
+    const writer = getOrCreateWriter(currentId);
+    if (writer.hasConflict()) return;
+    if (snapshot.messages.length || snapshot.generatedText || snapshot.editorialSession) {
+      await writer.save(snapshot);
+    }
   };
+
+  useEffect(() => {
+    if (!deletedSessionsRef.current.has(session)) {
+      sessionSnapshotsRef.current.set(session, snapshot);
+    }
+  }, [session, snapshot]);
+
+  useEffect(() => {
+    if (!completedSessions[session]) return;
+    setCompletedSessions(prev => {
+      if (!prev[session]) return prev;
+      const next = { ...prev };
+      delete next[session];
+      return next;
+    });
+  }, [session, completedSessions]);
 
   const stopAllTasks = () => {
     cancelChatRun();
-    setLoading(false);
+    sessionControllersRef.current.get(sessionRef.current)?.abort();
+    setRunningSessions(prev => ({ ...prev, [sessionRef.current]: false }));
+    setLocalLoading(false);
   };
 
-  const handleNewSession = async (discardLocal = false) => {
+  const handleNewSession = async (discardLocal?: boolean | unknown) => {
     if (confirmationInFlight.current || sessionChanging.current) return;
     sessionChanging.current = true;
     try {
-      stopAllTasks();
+      const shouldDiscard = discardLocal === true || deletedSessionsRef.current.has(sessionRef.current);
       lastUserInputRef.current = '';
+      pendingAuditAttachmentsRef.current = undefined;
+      setPendingAuditText(null);
       setChatError(null);
-      if (!discardLocal) await flushSave();
+      setLocalLoading(false);
+      if (!shouldDiscard) await flushSave().catch(console.error);
       const newId = `generator_${Date.now()}`;
-      persistenceRef.current=makePersistence(newId);setPersistenceConflict(false);setSavePending(false);
+      persistenceRef.current = getOrCreateWriter(newId);
+      setPersistenceConflict(false);
+      setSavePending(false);
       setSession(newId);
       setChatMessages([]);
       setChatInput('');
@@ -180,32 +262,58 @@ export default function Generator({ auditOnlyLaunch = false }: { auditOnlyLaunch
     }
   };
 
-  const handleLoadSession = async (sessionId: string, discardLocal=false) => {
+  const handleLoadSession = async (sessionId: string, discardLocal?: boolean | unknown) => {
     if (confirmationInFlight.current || sessionChanging.current) return;
-    if (sessionId === sessionRef.current && !discardLocal) {
+    setCompletedSessions(prev => {
+      if (!prev[sessionId]) return prev;
+      const next = { ...prev };
+      delete next[sessionId];
+      return next;
+    });
+    const explicitDiscard = discardLocal === true && sessionId === sessionRef.current;
+    const shouldDiscard = discardLocal === true || deletedSessionsRef.current.has(sessionRef.current);
+    if (sessionId === sessionRef.current && !shouldDiscard) {
       return;
     }
     sessionChanging.current = true;
     try {
-      stopAllTasks();
-      if(!discardLocal)await flushSave();
+      setLocalLoading(false);
+      if (!shouldDiscard) await flushSave().catch(console.error);
+      if (explicitDiscard) sessionSnapshotsRef.current.delete(sessionId);
       const loaded = await loadGeneratorSession(sessionId);
-      if (loaded) {
+      const memState = explicitDiscard ? undefined : sessionSnapshotsRef.current.get(sessionId);
+      const loadedRev = loaded?.state.editorialSession?.revision ?? -1;
+      const memRev = memState?.editorialSession?.revision ?? -1;
+      const useMem = Boolean(
+        memState && (
+          !loaded ||
+          runningSessionsRef.current[sessionId] ||
+          memRev > loadedRev ||
+          memState.messages.length > loaded.state.messages.length
+        )
+      );
+      const resolvedState = useMem ? memState! : loaded?.state;
+      if (resolvedState) {
         lastUserInputRef.current = '';
+        pendingAuditAttachmentsRef.current = undefined;
+        setPendingAuditText(null);
         setChatError(null);
-        persistenceRef.current=makePersistence(sessionId,loaded.persistedBase);setPersistenceConflict(false);setSavePending(false);
+        const writer = getOrCreateWriter(sessionId, useMem ? undefined : loaded?.persistedBase);
+        persistenceRef.current = writer;
+        setPersistenceConflict(writer.hasConflict());
+        setSavePending(false);
         setSession(sessionId);
         setChatMessages(
-          loaded.state.messages.map((m) => ({ ...m, timestamp: new Date(m.timestamp), isHistorical: true }))
+          resolvedState.messages.map((m) => ({ ...m, timestamp: new Date(m.timestamp), isHistorical: true }))
         );
-        setChatInput(loaded.state.chatInput);
-        setGeneratedText(loaded.state.generatedText);
-        setGeneratedHtml(loaded.state.generatedHtml);
-        setGeneratedTitle(loaded.state.generatedTitle);
-        setEditorial(loaded.state.editorial);
-        setAuditOnlyMode(auditOnlyLaunch || loaded.state.editorialSession?.mode === 'audit_only');
-        editorialState.restore(loaded.state.editorialSession);
-        setRunHistory(loaded.state.runHistory ?? []);
+        setChatInput(resolvedState.chatInput);
+        setGeneratedText(resolvedState.generatedText);
+        setGeneratedHtml(resolvedState.generatedHtml);
+        setGeneratedTitle(resolvedState.generatedTitle);
+        setEditorial(resolvedState.editorial);
+        setAuditOnlyMode(auditOnlyLaunch || resolvedState.editorialSession?.mode === 'audit_only');
+        editorialState.restore(resolvedState.editorialSession);
+        setRunHistory(resolvedState.runHistory ?? []);
         const panel = panelStates.current.get(sessionId);
         setPreviewOpen(panel?.open ?? false);
         setWorkspaceTab(panel?.tab ?? 'preview');
@@ -217,23 +325,45 @@ export default function Generator({ auditOnlyLaunch = false }: { auditOnlyLaunch
     }
   };
 
-  loadSessionOnMount.current=handleLoadSession;
-
-  const handleDeleteSession = async (id: string, e: React.MouseEvent) => {
-    e.stopPropagation();
-    if (confirmationInFlight.current) return;
+  const handleDeleteSession = async (id: string, e?: React.MouseEvent) => {
+    e?.stopPropagation();
+    if (confirmationInFlight.current || runningSessionsRef.current[id]) return;
+    deletedSessionsRef.current.add(id);
+    sessionControllersRef.current.get(id)?.abort();
+    sessionControllersRef.current.delete(id);
+    sessionSnapshotsRef.current.delete(id);
+    sessionWritersRef.current.delete(id);
+    setRunningSessions(prev => { const next = { ...prev }; delete next[id]; return next; });
+    setCompletedSessions(prev => { const next = { ...prev }; delete next[id]; return next; });
     await deleteGeneratorSession(id);
     await deleteBusinessSession(id);
-    const updatedSessions = await getAllGeneratorSessions();
+    const updatedSessions = (await getAllGeneratorSessions()).filter(s => !deletedSessionsRef.current.has(s.id));
     setSessions(updatedSessions.map((s) => ({ id: s.id, title: s.title, updatedAt: s.updatedAt })));
     if (sessionRef.current === id) {
       if (updatedSessions.length > 0) {
-        await handleLoadSession(updatedSessions[0].id);
+        await handleLoadSession(updatedSessions[0].id, true);
       } else {
-        await handleNewSession();
+        await handleNewSession(true);
       }
     }
   };
+
+  const handleNewSessionRef = useRef(handleNewSession);
+  handleNewSessionRef.current = handleNewSession;
+  const prevActivePageRef = useRef(activePage);
+  useEffect(() => {
+    const becameActive = !prevActivePageRef.current && activePage;
+    prevActivePageRef.current = activePage;
+    if (!becameActive) return;
+    const hasRunning = Object.values(runningSessionsRef.current).some(Boolean);
+    if (!hasRunning) {
+      void handleNewSessionRef.current().then(() => {
+        if (auditOnlyLaunch) {
+          setChatMessages([{ role: 'assistant', content: '请粘贴稿件。确认后将只审核、不改动原文。', timestamp: new Date() }]);
+        }
+      });
+    }
+  }, [activePage, auditOnlyLaunch]);
 
   const selectedTemplate = templates.find((t) => t.id === selectedId);
 
@@ -252,22 +382,87 @@ export default function Generator({ auditOnlyLaunch = false }: { auditOnlyLaunch
     setAuditOnlyMode(false);
   };
 
-  /** Shared result mapping for chat sends and retries: no evidence or user bubble is added here. */
+  const createLoopHandlers = (
+    targetSession: string,
+    runId: string,
+    getBgState: () => GeneratorSessionState,
+    setBgState: (next: GeneratorSessionState) => void,
+    checkpointOwner: (next: EditorialSession) => boolean,
+    isCurrent: () => boolean,
+    isAlive: () => boolean,
+    onAuditTool?: (toolRes: ToolResult) => void,
+  ) => ({
+    onRunEvent: (event: AgentRunEvent) => {
+      if (!isAlive()) return;
+      const prevBg = getBgState();
+      const nextBg = { ...prevBg, runHistory: upsertRunTimelineEvent(prevBg.runHistory ?? [], runId, event) };
+      setBgState(nextBg);
+      sessionSnapshotsRef.current.set(targetSession, nextBg);
+      if (isCurrent()) setRunHistory(runs => upsertRunTimelineEvent(runs, runId, event));
+    },
+    onCheckpoint: (next: EditorialSession) => {
+      if (!isAlive()) return;
+      const view = editorialPreviewFields(next);
+      const prevBg = getBgState();
+      const nextBg: GeneratorSessionState = {
+        ...prevBg,
+        editorialSession: structuredClone(next),
+        generatedText: view.contentText ?? prevBg.generatedText,
+        generatedHtml: view.contentHtml ?? prevBg.generatedHtml,
+        generatedTitle: view.title ?? prevBg.generatedTitle,
+        layoutHtml: view.contentHtml ?? prevBg.layoutHtml,
+        runHistory: updateRunCheckpointReport(prevBg.runHistory ?? [], runId, next),
+      };
+      setBgState(nextBg);
+      sessionSnapshotsRef.current.set(targetSession, nextBg);
+      if (isCurrent()) {
+        checkpointOwner(next);
+        setRunHistory(runs => updateRunCheckpointReport(runs, runId, next));
+      }
+    },
+    onToolResult: (toolRes: ToolResult) => {
+      if (!isAlive()) return;
+      const prevBg = getBgState();
+      const nextBg: GeneratorSessionState = {
+        ...prevBg,
+        runHistory: appendRunToolResult(prevBg.runHistory ?? [], runId, toolRes),
+      };
+      setBgState(nextBg);
+      sessionSnapshotsRef.current.set(targetSession, nextBg);
+      if (isCurrent()) {
+        setRunHistory(runs => appendRunToolResult(runs, runId, toolRes));
+      }
+      if (toolRes.tool === 'audit') {
+        onAuditTool?.(toolRes);
+        void refreshAuditRecords(targetSession).catch(console.error);
+      }
+    },
+  });
   const applyEditorialResult = (result: EditorialOutcome, baseMessages: ChatMessage[]) => {
     setQuestionNotice(result.type === 'question' ? result.notice ?? '' : '');
     if (result.type === 'draft') {
       setEditorial({ status: 'pending', notes: [], sources: [] });
     }
-    const content = result.type === 'question' ? formatQuestionBubble(result.question) : result.session.mode === 'audit_only' && result.type === 'draft' ? '审核完成，原文未修改。请查看审核报告。' : editorialStopExplanation(result.session);
-    if (getAgentRuntimeMode() === 'loop' && result.type !== 'question') { setChatMessages(baseMessages); return; }
-    if (result.session.lastRun?.stop) setChatMessages(baseMessages);
-    else setChatMessages([...baseMessages, { role: 'assistant', content, timestamp: new Date() }]);
+    if (result.session.lastRun?.stop) { setChatMessages(baseMessages); return; }
+    const content = result.type === 'question'
+      ? (result.assistantMessage?.trim() || undefined)
+      : result.session.mode === 'audit_only' && result.type === 'draft'
+        ? '审核完成，原文未修改。请查看审核报告。'
+        : result.assistantMessage ?? (result.type === 'draft' ? undefined : editorialStopExplanation(result.session));
+    if (content) setChatMessages([...baseMessages, { role: 'assistant', content, timestamp: new Date() }]);
+    else setChatMessages(baseMessages);
   };
 
   const handleChatSend = async (overrideText?: unknown) => {
     if (sessionChanging.current || confirmationInFlight.current || loading) return;
-    const questionPayload = overrideText && typeof overrideText === 'object' && 'batchId' in overrideText ? overrideText as { batchId: string; slots: { gapId: string; optionId?: string; value?: string; choice?: AnswerChoice }[]; text: string; bubbleText?: string } : undefined;
-    const rawText = (questionPayload?.text ?? (typeof overrideText === 'string' ? overrideText : chatInput)).trim() || lastUserInputRef.current;
+    const directAttachments = Array.isArray(overrideText) ? overrideText as ParsedAttachment[] : undefined;
+    const attachments = directAttachments ?? pendingAuditAttachmentsRef.current;
+    pendingAuditAttachmentsRef.current = undefined;
+    const questionPayload = overrideText && typeof overrideText === 'object' && !Array.isArray(overrideText) && 'batchId' in overrideText ? overrideText as { batchId: string; slots: { gapId: string; optionId?: string; value?: string; choice?: AnswerChoice }[]; text: string; bubbleText?: string } : undefined;
+    const defaultAttachmentPrompt = (auditOnlyMode || editorialSession?.mode === 'audit_only')
+      ? '请审核上传的文档/图片内容'
+      : '请根据上传的文件/图片内容整理并撰写公众号推文';
+    const rawText = (questionPayload?.text ?? (typeof overrideText === 'string' ? overrideText : chatInput)).trim() || (attachments?.length ? defaultAttachmentPrompt : lastUserInputRef.current);
     if (!rawText) return;
     const chatRun = beginChatRun();
     try {
@@ -284,12 +479,13 @@ export default function Generator({ auditOnlyLaunch = false }: { auditOnlyLaunch
         continueWriting();
         auditOnly = false;
       }
-      if (!auditOnly && !questionPayload && !intentDecision) {
-        setLoading(true);
+      if (!auditOnly && !questionPayload && !intentDecision && (!editorialState.getCurrent()?.candidate || hasPastedArticleContent(text))) {
+        setLocalLoading(true);
         try {
           const detected = await classifyAuditOnlyIntent(text, chatRun.signal);
           if (!chatRun.isCurrent()) return;
           if (detected) {
+            pendingAuditAttachmentsRef.current = attachments;
             setPendingAuditText(text);
             return;
           }
@@ -298,52 +494,150 @@ export default function Generator({ auditOnlyLaunch = false }: { auditOnlyLaunch
           showToast('无法确认审核意图，请明确说明“只审核、不改动原文”后重试。', 'error');
           return;
         } finally {
-          if (chatRun.isCurrent()) setLoading(false);
+          if (chatRun.isCurrent()) setLocalLoading(false);
         }
       }
       void track('content_submitted', { flow: auditOnly ? 'audit' : 'write', inputType: 'text', inputHash: contentHash(text), charCount: text.length, sessionId: session }).catch(console.error);
       const latestMessage = chatMessages[chatMessages.length - 1];
-      const retrying = !chatInput.trim() && latestMessage?.role === 'user' && latestMessage.content === text;
-      const newUserMessage: ChatMessage = { role: 'user', content: questionPayload?.bubbleText?.trim() || text, timestamp: new Date() };
+      const retrying = !chatInput.trim() && !attachments?.length && latestMessage?.role === 'user' && latestMessage.content === text;
+      const chatAttachments: ChatMessageAttachment[] | undefined = attachments?.length
+        ? attachments.map(a => ({ id: a.id, name: a.name, kind: a.kind, mimeType: a.mimeType, charCount: a.charCount }))
+        : undefined;
+      const newUserMessage: ChatMessage = {
+        role: 'user',
+        content: questionPayload?.bubbleText?.trim() || text,
+        timestamp: new Date(),
+        ...(chatAttachments ? { attachments: chatAttachments } : {}),
+      };
       const newMessages = retrying ? chatMessages : [...chatMessages, newUserMessage];
       setChatMessages(newMessages);
       setChatInput('');
-      setLoading(true);
+      const targetSession = sessionRef.current;
+      const writer = getOrCreateWriter(targetSession);
+      sessionControllersRef.current.get(targetSession)?.abort();
+      const controller = new AbortController();
+      sessionControllersRef.current.set(targetSession, controller);
+      setRunningSessions(prev => ({ ...prev, [targetSession]: true }));
+      setCompletedSessions(prev => {
+        if (!prev[targetSession]) return prev;
+        const next = { ...prev };
+        delete next[targetSession];
+        return next;
+      });
+      setSessions(prev => prev.some(s => s.id === targetSession) ? prev : [{ id: targetSession, title: snapshot.generatedTitle || text.slice(0, 18) || '未命名生成', updatedAt: Date.now() }, ...prev]);
+      const isCurrent = () => !controller.signal.aborted && !writer.hasConflict() && sessionRef.current === targetSession;
+      const isAlive = () => !controller.signal.aborted && !writer.hasConflict() && !deletedSessionsRef.current.has(targetSession);
 
-      {
-        try {
-          const messageId = 'message-' + (retrying ? latestMessage.timestamp : newUserMessage.timestamp).getTime() + '-' + newMessages.length;
-          editorialState.appendMessage(text, messageId, questionPayload ? { replyToBatchId: questionPayload.batchId, slots: questionPayload.slots } : undefined);
-          const owner = editorialState.begin();
-          setRunHistory(current => [...current, { runId: owner.runId, events: [], candidateRevision: owner.session.candidate?.revision }]);
-          if (auditOnly && owner.session.mode !== 'audit_only') prepareAuditOnlySession(owner.session, text);
-          const targetSession = sessionRef.current,writer=persistenceRef.current!;
-          const isCurrent = () => chatRun.isCurrent() && owner.isCurrent() && persistenceRef.current===writer && !writer.hasConflict() && sessionRef.current === targetSession;
-          const result = await (getAgentRuntimeMode() === 'loop' ? runAgentLoop : runEditorialAgent)({
-            session: owner.session, runId: owner.runId, workflow: 'authoring',
-            template: { name: selectedTemplate.name, structureJson: selectedTemplate.structureJson },
-            signal: chatRun.signal, isCurrent,
-            onCheckpoint: next => { if (isCurrent()) { owner.checkpoint(next); setRunHistory(current => current.map(run => run.runId === owner.runId ? { ...run, report: next.lastRun, candidateRevision: next.candidate?.revision } : run)); } },
-            onToolResult: result => {
-              setRunHistory(current => current.map(run => run.runId === owner.runId ? { ...run, events: [...run.events, result] } : run));
-              if (result.tool === 'audit') void refreshAuditRecords().catch(console.error);
-            },
+      try {
+        const messageId = 'message-' + (retrying ? latestMessage.timestamp : newUserMessage.timestamp).getTime() + '-' + newMessages.length;
+        const appended = editorialState.appendMessage(
+          text,
+          messageId,
+          questionPayload
+            ? { replyToBatchId: questionPayload.batchId, slots: questionPayload.slots }
+            : attachments?.length
+              ? { attachments }
+              : undefined,
+        );
+        const uploadedDocBody = attachments
+          ?.filter(a => a.kind === 'document' && a.textContent?.trim())
+          .map(a => a.textContent!.trim())
+          .join('\n\n');
+        if (auditOnly && (appended.mode !== 'audit_only' || Boolean(uploadedDocBody))) {
+          const auditPrepared = structuredClone(appended);
+          prepareAuditOnlySession(auditPrepared, uploadedDocBody || text);
+          auditPrepared.revision++;
+          editorialState.restore(auditPrepared);
+        }
+        const owner = editorialState.begin();
+        const runStartIso = new Date(Math.max(Date.now(), newUserMessage.timestamp.getTime() + 1)).toISOString();
+        const initialRunEntry: RunHistoryEntry = {
+          runId: owner.runId,
+          events: [],
+          timeline: [],
+          candidateRevision: owner.session.candidate?.revision,
+          report: { runId: owner.runId, startedAt: runStartIso, endedAt: runStartIso, outcome: 'needs_editor', modelCalls: [], agentDiagnostics: [] },
+        };
+        setRunHistory(current => [...current, initialRunEntry]);
+        let bgState: GeneratorSessionState = {
+          ...snapshot,
+          messages: newMessages.map(m => ({ ...m, timestamp: m.timestamp.toISOString() })),
+          chatInput: '',
+          editorialSession: structuredClone(owner.session),
+          runHistory: [...runHistory, initialRunEntry],
+        };
+        sessionSnapshotsRef.current.set(targetSession, bgState);
+        const loopHandlers = createLoopHandlers(
+          targetSession,
+          owner.runId,
+          () => bgState,
+          nextBg => { bgState = nextBg; },
+          next => owner.checkpoint(next),
+          isCurrent,
+          isAlive,
+        );
+        const result = await runAgentLoop({
+          session: owner.session, runId: owner.runId, workflow: 'authoring',
+          template: { name: selectedTemplate.name, structureJson: selectedTemplate.structureJson },
+          chatHistory: chatMessages.slice(0, retrying ? -1 : undefined).slice(-8).map(m => ({ role: m.role, content: m.content })),
+          signal: controller.signal, isCurrent,
+          ...loopHandlers,
+        });
+        if (!isAlive()) return;
+        const view = editorialPreviewFields(result.session);
+        const bgContent = result.session.lastRun?.stop
+          ? undefined
+          : result.type === 'question'
+            ? (result.assistantMessage?.trim() || undefined)
+            : result.session.mode === 'audit_only' && result.type === 'draft'
+              ? '审核完成，原文未修改。请查看审核报告。'
+              : result.assistantMessage ?? (result.type === 'draft' ? undefined : editorialStopExplanation(result.session));
+        const finalMessages = bgContent
+          ? [...newMessages, { role: 'assistant' as const, content: bgContent, timestamp: new Date() }]
+          : newMessages;
+        bgState = {
+          ...bgState,
+          messages: finalMessages.map(m => ({ ...m, timestamp: m.timestamp.toISOString() })),
+          editorialSession: structuredClone(result.session),
+          generatedText: view.contentText ?? bgState.generatedText,
+          generatedHtml: view.contentHtml ?? bgState.generatedHtml,
+          generatedTitle: view.title ?? bgState.generatedTitle,
+          layoutHtml: view.contentHtml ?? bgState.layoutHtml,
+          editorial: result.type === 'draft' ? { status: 'pending', notes: [], sources: [] } : bgState.editorial,
+          runHistory: (bgState.runHistory ?? []).map(run => run.runId === owner.runId ? { ...run, report: result.session.lastRun, candidateRevision: result.session.candidate?.revision } : run),
+        };
+        sessionSnapshotsRef.current.set(targetSession, bgState);
+        setSessions(prev => [
+          { id: targetSession, title: bgState.generatedTitle || text.slice(0, 18) || '未命名生成', updatedAt: Date.now() },
+          ...prev.filter(item => item.id !== targetSession),
+        ]);
+        if (isCurrent()) {
+          setCompletedSessions(prev => {
+            if (!prev[targetSession]) return prev;
+            const next = { ...prev };
+            delete next[targetSession];
+            return next;
           });
-          if (!isCurrent()) return;
           owner.checkpoint(result.session);
           setRunHistory(current => current.map(run => run.runId === owner.runId ? { ...run, report: result.session.lastRun, candidateRevision: result.session.candidate?.revision } : run));
           applyEditorialResult(result, newMessages);
-        } catch (err) {
-          if (!chatRun.isCurrent() || isAbortError(err)) return;
-          setChatError(err instanceof Error ? err.message : 'Agent 暂未完成，请重试。');
-        } finally {
-          if (chatRun.isCurrent()) setLoading(false);
+        } else {
+          setCompletedSessions(prev => ({ ...prev, [targetSession]: true }));
+          await writer.save(bgState).catch(console.error);
         }
-        return;
+      } catch (err) {
+        if (!isAlive() || isAbortError(err)) return;
+        if (isCurrent()) setChatError(err instanceof Error ? err.message : 'Agent 暂未完成，请重试。');
+      } finally {
+        if (sessionControllersRef.current.get(targetSession) === controller) {
+          sessionControllersRef.current.delete(targetSession);
+          setRunningSessions(prev => ({ ...prev, [targetSession]: false }));
+        }
       }
+      return;
 
     } finally {
-      if (chatRun.isCurrent()) { setLoading(false); chatRun.finish(); }
+      if (chatRun.isCurrent()) { setLocalLoading(false); chatRun.finish(); }
     }
   };
 
@@ -354,44 +648,107 @@ export default function Generator({ auditOnlyLaunch = false }: { auditOnlyLaunch
     if (!current || !selectedTemplate || persistenceConflict || current.phase === 'confirmed') return;
     const chatRun = beginChatRun();
     setChatError(null);
+    const targetSession = sessionRef.current;
+    const writer = getOrCreateWriter(targetSession);
+    sessionControllersRef.current.get(targetSession)?.abort();
+    const controller = new AbortController();
+    sessionControllersRef.current.set(targetSession, controller);
+    setRunningSessions(prev => ({ ...prev, [targetSession]: true }));
+    setCompletedSessions(prev => {
+      if (!prev[targetSession]) return prev;
+      const next = { ...prev };
+      delete next[targetSession];
+      return next;
+    });
+    const isCurrent = () => !controller.signal.aborted && !writer.hasConflict() && sessionRef.current === targetSession;
+    const isAlive = () => !controller.signal.aborted && !writer.hasConflict() && !deletedSessionsRef.current.has(targetSession);
     try {
-      setLoading(true);
       const owner = editorialState.begin();
-      setRunHistory(current => current.some(run => run.runId === owner.runId) ? current : [...current, { runId: owner.runId, events: [] }]);
-      const targetSession = sessionRef.current, writer = persistenceRef.current!;
-      const isCurrent = () => chatRun.isCurrent() && owner.isCurrent() && persistenceRef.current === writer && !writer.hasConflict() && sessionRef.current === targetSession;
-      const result = await (getAgentRuntimeMode() === 'loop' ? runAgentLoop : runEditorialAgent)({
+      const retryStartIso = new Date().toISOString();
+      const retryEntry: RunHistoryEntry = {
+        runId: owner.runId,
+        events: [],
+        timeline: [],
+        candidateRevision: owner.session.candidate?.revision,
+        report: { runId: owner.runId, startedAt: retryStartIso, endedAt: retryStartIso, outcome: 'needs_editor', modelCalls: [], agentDiagnostics: [] },
+      };
+      setRunHistory(current => current.some(run => run.runId === owner.runId) ? current : [...current, retryEntry]);
+      let bgState: GeneratorSessionState = {
+        ...(sessionSnapshotsRef.current.get(targetSession) ?? snapshot),
+        editorialSession: structuredClone(owner.session),
+        runHistory: runHistory.some(run => run.runId === owner.runId) ? runHistory : [...runHistory, retryEntry],
+      };
+      sessionSnapshotsRef.current.set(targetSession, bgState);
+      const retryHandlers = createLoopHandlers(
+        targetSession,
+        owner.runId,
+        () => bgState,
+        nextBg => { bgState = nextBg; },
+        next => owner.checkpoint(next),
+        isCurrent,
+        isAlive,
+      );
+      const result = await runAgentLoop({
         session: owner.session, runId: owner.runId, workflow: 'authoring',
         template: { name: selectedTemplate.name, structureJson: selectedTemplate.structureJson },
-        signal: chatRun.signal, isCurrent,
-        onCheckpoint: next => { if (isCurrent()) owner.checkpoint(next); },
+        chatHistory: chatMessagesRef.current.slice(-8).map(m => ({ role: m.role, content: m.content })),
+        signal: controller.signal, isCurrent,
+        ...retryHandlers,
         resumeFromStop: true,
       });
-      if (!isCurrent()) return;
-      owner.checkpoint(result.session);
-      setRunHistory(current => current.map(run => run.runId === owner.runId ? { ...run, report: result.session.lastRun, candidateRevision: result.session.candidate?.revision } : run));
-      applyEditorialResult(result, chatMessagesRef.current);
+      if (!isAlive()) return;
+      const view = editorialPreviewFields(result.session);
+      bgState = {
+        ...bgState,
+        editorialSession: structuredClone(result.session),
+        generatedText: view.contentText ?? bgState.generatedText,
+        generatedHtml: view.contentHtml ?? bgState.generatedHtml,
+        generatedTitle: view.title ?? bgState.generatedTitle,
+        layoutHtml: view.contentHtml ?? bgState.layoutHtml,
+        runHistory: (bgState.runHistory ?? []).map(run => run.runId === owner.runId ? { ...run, report: result.session.lastRun, candidateRevision: result.session.candidate?.revision } : run),
+      };
+      sessionSnapshotsRef.current.set(targetSession, bgState);
+      if (isCurrent()) {
+        setCompletedSessions(prev => {
+          if (!prev[targetSession]) return prev;
+          const next = { ...prev };
+          delete next[targetSession];
+          return next;
+        });
+        owner.checkpoint(result.session);
+        setRunHistory(current => current.map(run => run.runId === owner.runId ? { ...run, report: result.session.lastRun, candidateRevision: result.session.candidate?.revision } : run));
+        applyEditorialResult(result, chatMessagesRef.current);
+      } else {
+        setCompletedSessions(prev => ({ ...prev, [targetSession]: true }));
+        await writer.save(bgState).catch(console.error);
+      }
     } catch (err) {
-      if (!chatRun.isCurrent() || isAbortError(err)) return;
-      setChatError(err instanceof Error ? err.message : 'Agent 暂未完成，请重试。');
+      if (!isAlive() || isAbortError(err)) return;
+      if (isCurrent()) setChatError(err instanceof Error ? err.message : 'Agent 暂未完成，请重试。');
     } finally {
-      if (chatRun.isCurrent()) { setLoading(false); chatRun.finish(); }
+      if (sessionControllersRef.current.get(targetSession) === controller) {
+        sessionControllersRef.current.delete(targetSession);
+        setRunningSessions(prev => ({ ...prev, [targetSession]: false }));
+      }
+      if (chatRun.isCurrent()) chatRun.finish();
     }
   };
 
   useEffect(() => {
     if (!snapshot.messages.length && !snapshot.generatedText && !snapshot.editorialSession) return;
-    const writer=persistenceRef.current!;
+    if (deletedSessionsRef.current.has(session)) return;
+    const writer = getOrCreateWriter(session);
+    if (writer.hasConflict()) return;
     setSavePending(true);
     const timer = setTimeout(() => {
-      if (confirmationInFlight.current) return;
+      if (confirmationInFlight.current || deletedSessionsRef.current.has(session) || writer.hasConflict()) return;
       writer.save(snapshot)
         .then(() => {
           if (persistenceRef.current === writer) setSavePending(false);
           setSessions(prev => [
-          { id: session, title: snapshot.generatedTitle || '未命名生成', updatedAt: Date.now() },
-          ...prev.filter(item => item.id !== session),
-        ]);
+            { id: session, title: snapshot.generatedTitle || '未命名生成', updatedAt: Date.now() },
+            ...prev.filter(item => item.id !== session),
+          ]);
         })
         .catch(console.error);
     }, AUTO_SAVE_DEBOUNCE_MS);
@@ -403,8 +760,9 @@ export default function Generator({ auditOnlyLaunch = false }: { auditOnlyLaunch
 
   useEffect(() => () => {
     const latest = flushRef.current;
-    if (!confirmationInFlight.current && (latest.messages.length || latest.generatedText)) {
-      persistenceRef.current!.save(latest).catch(console.error);
+    const id = sessionRef.current;
+    if (!confirmationInFlight.current && !deletedSessionsRef.current.has(id) && (latest.messages.length || latest.generatedText)) {
+      getOrCreateWriter(id).save(latest).catch(console.error);
     }
   }, []);
 
@@ -431,9 +789,19 @@ export default function Generator({ auditOnlyLaunch = false }: { auditOnlyLaunch
         return;
       }
       if (!selectedTemplate) return;
-      setLoading(true);
+      setRunningSessions(prev => ({ ...prev, [target]: true }));
       const owner = editorialState.begin();
-      setRunHistory(runs => [...runs, { runId: owner.runId, events: [], candidateRevision: owner.session.candidate?.revision }]);
+      const deliveryStartIso = new Date().toISOString();
+      setRunHistory(runs => [
+        ...runs,
+        {
+          runId: owner.runId,
+          events: [],
+          timeline: [],
+          candidateRevision: owner.session.candidate?.revision,
+          report: { runId: owner.runId, startedAt: deliveryStartIso, endedAt: deliveryStartIso, outcome: 'needs_editor', modelCalls: [], agentDiagnostics: [] },
+        },
+      ]);
       const isCurrent = () => chatRun.isCurrent() && owner.isCurrent() && persistenceRef.current === writer && !writer.hasConflict() && sessionRef.current === target;
       const record = [...auditRecords].sort((a, b) => b.createdAt - a.createdAt).find(item => item.inputHash === owner.session.candidate?.contentHash);
       const auditSeed = (choice.repair || choice.waive) && record ? {
@@ -444,24 +812,50 @@ export default function Generator({ auditOnlyLaunch = false }: { auditOnlyLaunch
         },
       } : undefined;
       let deliveryHadHigh = false;
-      const result = await (getAgentRuntimeMode() === 'loop' ? runAgentLoop : runEditorialAgent)({
+      let deliveryBgState: GeneratorSessionState = {
+        ...(sessionSnapshotsRef.current.get(target) ?? snapshot),
+        editorialSession: structuredClone(owner.session),
+      };
+      const deliveryHandlers = createLoopHandlers(
+        target,
+        owner.runId,
+        () => deliveryBgState,
+        nextBg => { deliveryBgState = nextBg; },
+        next => owner.checkpoint(next),
+        isCurrent,
+        isCurrent,
+        tool => {
+          deliveryHadHigh = deliveryHadHigh || Boolean(tool.audit?.issues.some(issue => issue.severity === 'high'));
+        },
+      );
+      const result = await runAgentLoop({
         session: owner.session, runId: owner.runId, workflow: 'delivery', auditSeed,
         ...(choice.waive ? { auditWaiver: { reason: '编辑明确选择人工豁免高危审核问题，并继续确认交付。' } } : {}),
         template: { name: selectedTemplate.name, structureJson: selectedTemplate.structureJson },
         signal: chatRun.signal, isCurrent,
-        onCheckpoint: next => { if (isCurrent()) { owner.checkpoint(next); setRunHistory(runs => runs.map(run => run.runId === owner.runId ? { ...run, report: next.lastRun, candidateRevision: next.candidate?.revision } : run)); } },
-        onToolResult: tool => {
-          if (!isCurrent()) return;
-          setRunHistory(runs => runs.map(run => run.runId === owner.runId ? { ...run, events: [...run.events, tool] } : run));
-          if (tool.tool === 'audit') { deliveryHadHigh = deliveryHadHigh || !!tool.audit?.issues.some(issue => issue.severity === 'high'); void refreshAuditRecords().catch(console.error); }
-        },
+        ...deliveryHandlers,
       });
       if (!isCurrent()) return;
       owner.checkpoint(result.session);
       setRunHistory(runs => runs.map(run => run.runId === owner.runId ? { ...run, report: result.session.lastRun, candidateRevision: result.session.candidate?.revision } : run));
-      if (result.type === 'draft' && result.session.layout) {
+      if (result.type === 'draft' && result.session.layout && result.session.phase === 'pending_confirmation') {
         const view = editorialPreviewFields(result.session);
-        const persisted = { ...flushRef.current, editorialSession: result.session, generatedText: view.contentText, generatedHtml: view.contentHtml, layoutHtml: view.contentHtml };
+        const conclusionText = result.assistantMessage?.trim() || (
+          choice.repair
+            ? `已完成问题修复，并通过审核复检、交付检查与秀米排版。当前成稿（第 ${result.session.candidate?.revision ?? 1} 版）已确认，可在右侧预览、复制 HTML 或导出 Word。`
+            : `已完成交付检查与秀米排版，当前成稿（第 ${result.session.candidate?.revision ?? 1} 版）已确认，可在右侧预览、复制 HTML 或导出 Word。`
+        );
+        const replyTime = new Date(Math.max(Date.now(), Date.parse(result.session.lastRun?.startedAt ?? deliveryStartIso) + 1));
+        const nextChatMessages = [...chatMessagesRef.current, { role: 'assistant' as const, content: conclusionText, timestamp: replyTime }];
+        setChatMessages(nextChatMessages);
+        const persisted = {
+          ...flushRef.current,
+          messages: nextChatMessages.map(m => ({ ...m, timestamp: m.timestamp.toISOString() })),
+          editorialSession: result.session,
+          generatedText: view.contentText,
+          generatedHtml: view.contentHtml,
+          layoutHtml: view.contentHtml,
+        };
         await writer.save(persisted);
         const applied = await editorialState.confirm(async (next, expected) => { await writer.confirm(persisted, next, expected); });
         if (applied) {
@@ -470,11 +864,21 @@ export default function Generator({ auditOnlyLaunch = false }: { auditOnlyLaunch
           flushRef.current = { ...persisted, editorialSession: confirmed }; setEditorial({ status: 'confirmed', notes: [], sources: [] }); showToast('已确认成稿', 'success');
         }
       } else {
+        const fields = editorialPreviewFields(result.session);
+        const persisted = {
+          ...flushRef.current,
+          editorialSession: result.session,
+          ...(fields.contentHtml ? { generatedHtml: fields.contentHtml } : {}),
+          ...(fields.contentText ? { generatedText: fields.contentText } : {}),
+          ...(fields.title ? { generatedTitle: fields.title } : {}),
+        };
+        await writer.save(persisted);
+        flushRef.current = persisted;
         const high = deliveryHadHigh;
-        if (getAgentRuntimeMode() !== 'loop') setChatMessages(messages => [...messages, { role: 'assistant', content: high ? '审核发现高危问题。请选择「让 Agent 修复」或「我仍要确认（人工豁免）」。' : editorialStopExplanation(result.session), timestamp: new Date() }]);
+        setChatMessages(messages => [...messages, { role: 'assistant', content: result.assistantMessage || (high ? '审核发现高危问题。请选择「让 Agent 修复」或「我仍要确认（人工豁免）」。' : editorialStopExplanation(result.session)), timestamp: new Date() }]);
       }
     } catch { showToast('成稿确认未保存或版本已变化，请重试。', 'error'); }
-    finally { confirmationInFlight.current = false; setConfirming(false); setLoading(false); chatRun.finish(); }
+    finally { confirmationInFlight.current = false; setConfirming(false); setRunningSessions(prev => ({ ...prev, [target]: false })); chatRun.finish(); }
   };
   let outputLocked=!generatedHtml || !!editorial || !!editorialSession;
   if (editorialSession) { try { requireConfirmedOutput(editorialSession); outputLocked=false; } catch { /* locked */ } }
@@ -511,27 +915,35 @@ export default function Generator({ auditOnlyLaunch = false }: { auditOnlyLaunch
     return () => document.removeEventListener('keydown', close);
   }, [showWorkspace]);
 
-  const editorChange = (change:(s:EditorialSession)=>EditorialSession) => {
-    const current=editorialState.getCurrent(); if (!current || loading || confirming) return;
+  const editorChange = (change: (s: EditorialSession) => EditorialSession) => {
+    const current = editorialState.getCurrent();
+    if (!current || loading || confirming) return;
     editorialState.restore(change(structuredClone(current)));
   };
-  const waiveSource = (id:string) => editorChange(s=>{
-    const text='编辑明确豁免指定来源：'+(s.task.requiredSources.find(x=>x.id===id)?.selector.title??id);
-    const eid='editor-choice-'+crypto.randomUUID();s.evidence.push({id:eid,revision:1,text,contentHash:hashText(text),kind:'editor_message',provenance:{messageId:eid},context:{scenario:'unknown'}});
-    s.evidenceRevision++;s.revision++;
-    const refs=[{evidenceId:eid,revision:1,start:0,end:text.length,quote:text}];
-    return applyEditorTaskPatch(s,{baseRevision:s.task.revision,refs,sourceWaivers:[{sourceRequirementId:id,actor:'editor',refs,reason:text}]});
-  });
-  const resolveDiagnostic = (owner:string)=>editorChange(s=>{
-    const text='编辑明确拒绝或处理诊断候选：'+owner,id='diagnostic-choice-'+crypto.randomUUID();
-    s.evidence.push({id,revision:1,text,contentHash:hashText(text),kind:'editor_message',provenance:{messageId:id},context:{scenario:'unknown'}});s.evidenceRevision++;s.revision++;
-    return resolveEditorDiagnostic(s,owner,[{evidenceId:id,revision:1,start:0,end:text.length,quote:text}]);
-  });
-  const verifyCriterion = (id:string) => editorChange(s=>{
-    if (!s.activeRunId) s.activeRunId='editor-'+crypto.randomUUID();
-    const next=applyEditorVerification(s,{type:'human_verified',sessionId:s.sessionId,runId:s.activeRunId,expectedRevision:s.revision,verification:{criterionId:id,inputKey:currentInputKey(s),status:'pass',actor:'editor',verifiedAt:new Date().toISOString()}});
-    return next;
-  });
+  const waiveSource = (id: string) => editorChange(s => waiveSourceInSession(s, id));
+  const resolveDiagnostic = (owner: string) => editorChange(s => resolveDiagnosticInSession(s, owner));
+  const verifyCriterion = (id: string) => editorChange(s => verifyCriterionInSession(s, id));
+  const handleToggleImages = (include: boolean) => editorChange(s => toggleSessionImages(s, include));
+  const handleUploadImage = (dataUrl: string, caption: string) => editorChange(s => uploadSessionImage(s, dataUrl, caption));
+  const handleAddSessionImage = (image: SessionImageItem) => editorChange(s => ({
+    ...s,
+    sessionImages: [...(s.sessionImages ?? []), image],
+    revision: s.revision + 1,
+  }));
+  const handleDeleteSessionImage = (imageId: string) => editorChange(s => ({
+    ...s,
+    sessionImages: (s.sessionImages ?? []).filter(img => img.id !== imageId),
+    revision: s.revision + 1,
+  }));
+  const handleUpdateSessionImageCaption = (imageId: string, caption: string) => editorChange(s => ({
+    ...s,
+    sessionImages: (s.sessionImages ?? []).map(img => img.id === imageId ? { ...img, caption } : img),
+    revision: s.revision + 1,
+  }));
+  const handleInsertImageAtBlock = (image: SessionImageItem, afterBlockId: string, replaceFigureIndex?: number) =>
+    editorChange(s => insertSessionImageAtBlock(s, image, afterBlockId, replaceFigureIndex));
+  const handleRemoveFigure = (figureIndex: number) => editorChange(s => removeSessionFigure(s, figureIndex));
+  const handleUpdateCandidateText = (patch: CandidateTextPatch) => editorChange(s => updateCandidateTextInSession(s, patch));
 
   const focusChatInput = () => {
     const input = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="写作需求或现有稿件"]');
@@ -631,18 +1043,57 @@ export default function Generator({ auditOnlyLaunch = false }: { auditOnlyLaunch
     if (text) void handleChatSend(text);
   };
 
+  const navSessions = useMemo(
+    () => sessions.map(s => {
+      let status: 'running' | 'completed' | 'idle' = 'idle';
+      if (runningSessions[s.id]) {
+        status = 'running';
+      } else if (s.id !== session && completedSessions[s.id]) {
+        status = 'completed';
+      }
+      return { ...s, status };
+    }),
+    [sessions, session, runningSessions, completedSessions]
+  );
+
+  let saveStatusLabel = '已保存';
+  let saveStatusDotClass = 'bg-green-500';
+  let saveStatusPillClass = 'bg-stone-100 text-stone-500';
+  if (persistenceConflict) {
+    saveStatusLabel = '保存失败';
+    saveStatusDotClass = 'bg-red-500';
+    saveStatusPillClass = 'bg-red-50 text-red-700';
+  } else if (savePending) {
+    saveStatusLabel = '保存中';
+    saveStatusDotClass = 'bg-amber-500 animate-pulse motion-reduce:animate-none';
+    saveStatusPillClass = 'bg-stone-100 text-stone-600';
+  }
+
   return (
     <div className="flex h-full min-h-0 bg-stone-50 text-stone-900">
-      <aside className="hidden w-[232px] shrink-0 border-r border-stone-200 min-[1200px]:flex min-[1440px]:w-[264px]"><SessionNav sessions={sessions} currentId={session} onNew={handleNewSession} onLoad={handleLoadSession} onDelete={id => { void handleDeleteSession(id, { stopPropagation: () => {} } as React.MouseEvent); }} /></aside>
+      <aside className="hidden w-[232px] shrink-0 border-r border-stone-200 min-[1200px]:flex min-[1440px]:w-[264px]"><SessionNav sessions={navSessions} currentId={session} onNew={handleNewSession} onLoad={handleLoadSession} onDelete={id => { void handleDeleteSession(id, { stopPropagation: () => {} } as React.MouseEvent); }} /></aside>
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex h-12 shrink-0 items-center gap-3 border-b border-stone-100 bg-white px-4 md:h-14">
+        <header className="flex h-14 shrink-0 items-center gap-3 border-b border-stone-200/80 bg-white px-4">
           <Button variant="ghost" size="sm" className="min-[1200px]:hidden" aria-label="打开会话导航" onClick={() => setMobileSheet('history')}>菜单</Button>
-          <div className="min-w-0 flex-1"><p className="truncate text-sm font-semibold" title={editorialSession?.candidate?.title || generatedTitle || '新创作'}>{editorialSession?.candidate?.title || generatedTitle || '新创作'}</p><p className="text-xs text-stone-500">{persistenceConflict ? '保存失败' : savePending ? '保存中' : '已保存'}</p></div>
-          {auditOnlyMode && <Button variant="outline" size="sm" disabled={loading} onClick={continueWriting}>继续写作</Button>}
-          <Button variant="outline" size="sm" onClick={() => { setPreviewOpen(true); if (!previewAvailable) setWorkspaceTab(auditRecords.length ? 'audit' : 'check'); if (window.innerWidth < 1024) setMobileSheet('workspace'); }}>工作台</Button>
+          <AgentAnimatedIcon variant="header" active={loading || confirming} className="hidden sm:flex" />
+          <div className="flex min-w-0 flex-1 items-center gap-2">
+            <p className="truncate text-sm font-semibold text-stone-900" title={editorialSession?.candidate?.title || generatedTitle || '新创作'}>{editorialSession?.candidate?.title || generatedTitle || '新创作'}</p>
+            <span className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium transition-colors duration-200 ${saveStatusPillClass}`}>
+              <span className={`size-1.5 rounded-full transition-colors duration-200 ${saveStatusDotClass}`} aria-hidden="true" />
+              {saveStatusLabel}
+            </span>
+          </div>
+          {(auditOnlyMode || editorialSession?.mode === 'audit_only') && (
+            <div className="flex shrink-0 items-center gap-2">
+              <Badge variant="outline" className="hidden sm:inline-flex">纯审核 · 不修改原文</Badge>
+              <Button variant="outline" size="sm" disabled={loading} onClick={continueWriting}>继续写作</Button>
+            </div>
+          )}
+          <Button variant="outline" size="sm" onClick={() => { setPreviewOpen(true); if (previewAvailable || editorialSession?.candidate) setWorkspaceTab('preview'); else setWorkspaceTab(auditRecords.length ? 'audit' : 'check'); if (window.innerWidth < 1024) setMobileSheet('workspace'); }}>工作台</Button>
         </header>
         <div className="flex min-h-0 flex-1">
           <main data-testid="conversation" className="min-w-0 flex-1 lg:min-w-[480px]"><ConversationPanel
+            sessionId={session}
             messages={chatMessages}
             runs={runHistory}
             session={editorialSession}
@@ -662,7 +1113,7 @@ export default function Generator({ auditOnlyLaunch = false }: { auditOnlyLaunch
             onQuestionSubmit={payload => { void handleChatSend(payload); }}
             onContinueWriting={continueWriting}
           /></main>
-          {showWorkspace && <aside className="hidden w-[clamp(400px,36vw,440px)] shrink-0 lg:block min-[1200px]:w-[clamp(440px,36vw,480px)] min-[1440px]:w-[clamp(480px,36vw,560px)]"><WorkspacePanel
+          {showWorkspace && <aside className="motion-panel-enter [--panel-enter-x:12px] [--panel-enter-y:0px] hidden w-[clamp(400px,36vw,440px)] shrink-0 lg:block min-[1200px]:w-[clamp(440px,36vw,480px)] min-[1440px]:w-[clamp(480px,36vw,560px)]"><WorkspacePanel
             tab={workspaceTab}
             onTab={setWorkspaceTab}
             onClose={() => { setPreviewOpen(false); setPreviewDismissed(true); }}
@@ -670,6 +1121,7 @@ export default function Generator({ auditOnlyLaunch = false }: { auditOnlyLaunch
             records={auditRecords}
             busy={loading || confirming}
             generatedHtml={previewHtml}
+            generatedText={previewText}
             editorial={editorial}
             canConfirm={canConfirm}
             confirming={confirming}
@@ -682,7 +1134,15 @@ export default function Generator({ auditOnlyLaunch = false }: { auditOnlyLaunch
             onWaiveSource={waiveSource}
             onVerify={verifyCriterion}
             onResolveDiagnostic={resolveDiagnostic}
-            onSelectOutput={selectedOutput=>editorChange(s=>({...s,selectedOutput,revision:s.revision+1}))}
+            onSelectOutput={selectedOutput => { editorChange(s => ({ ...s, selectedOutput, revision: s.revision + 1 })); setWorkspaceTab('preview'); }}
+            onToggleImages={handleToggleImages}
+            onUploadImage={handleUploadImage}
+            onUpdateCandidateText={handleUpdateCandidateText}
+            onInsertImageAtBlock={handleInsertImageAtBlock}
+            onRemoveFigure={handleRemoveFigure}
+            onAddSessionImage={handleAddSessionImage}
+            onDeleteSessionImage={handleDeleteSessionImage}
+            onUpdateSessionImageCaption={handleUpdateSessionImageCaption}
             onStopAction={handleStopAction}
             retryBlockedReason={retryBlockedReason}
           /></aside>}
@@ -693,7 +1153,7 @@ export default function Generator({ auditOnlyLaunch = false }: { auditOnlyLaunch
         <SheetContent side="left" showCloseButton={false} className="w-[min(88vw,320px)] p-0 duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none">
           <SheetTitle className="sr-only">会话导航</SheetTitle>
           <div className="flex h-12 items-center border-b px-3"><Button variant="ghost" size="sm" className="h-11" onClick={() => setMobileSheet(null)}>返回对话</Button></div>
-          <SessionNav sessions={sessions} currentId={session} onNew={handleNewSession} onLoad={id => { setMobileSheet(null); void handleLoadSession(id); }} onDelete={id => { void handleDeleteSession(id, { stopPropagation: () => {} } as React.MouseEvent); }} />
+          <SessionNav sessions={navSessions} currentId={session} onNew={handleNewSession} onLoad={id => { setMobileSheet(null); void handleLoadSession(id); }} onDelete={id => { void handleDeleteSession(id, { stopPropagation: () => {} } as React.MouseEvent); }} />
         </SheetContent>
       </Sheet>
       <Sheet open={mobileSheet === 'workspace' && previewOpen} onOpenChange={open => { if (!open) { setPreviewOpen(false); setPreviewDismissed(true); setMobileSheet(null); } }}>
@@ -706,7 +1166,7 @@ export default function Generator({ auditOnlyLaunch = false }: { auditOnlyLaunch
             canConfirm={canConfirm} confirming={confirming} outputLocked={outputLocked} onConfirmFinal={confirmFinal} onRepairAudit={() => { void confirmFinal({ repair: true }); }} onWaiveAudit={() => { void confirmFinal({ waive: true }); }}
             onCopyHtml={handleCopyHtml} onSaveDraft={handleSaveDraft} onExportWord={handleExportWord} onFeedback={handleAuditFeedback}
             onWaiveSource={waiveSource} onVerify={verifyCriterion} onResolveDiagnostic={resolveDiagnostic}
-            onSelectOutput={selectedOutput=>editorChange(s=>({...s,selectedOutput,revision:s.revision+1}))} onStopAction={handleStopAction} retryBlockedReason={retryBlockedReason}
+            onSelectOutput={selectedOutput => { editorChange(s => ({ ...s, selectedOutput, revision: s.revision + 1 })); setWorkspaceTab('preview'); }} onToggleImages={handleToggleImages} onUploadImage={handleUploadImage} onUpdateCandidateText={handleUpdateCandidateText} onInsertImageAtBlock={handleInsertImageAtBlock} onRemoveFigure={handleRemoveFigure} onAddSessionImage={handleAddSessionImage} onDeleteSessionImage={handleDeleteSessionImage} onUpdateSessionImageCaption={handleUpdateSessionImageCaption} onStopAction={handleStopAction} retryBlockedReason={retryBlockedReason}
           /></div>
         </SheetContent>
       </Sheet>
@@ -714,7 +1174,7 @@ export default function Generator({ auditOnlyLaunch = false }: { auditOnlyLaunch
       <AlertDialog open={conflictOpen} onOpenChange={setConflictOpen}>
         <AlertDialogContent><AlertDialogHeader><AlertDialogTitle>保存版本冲突</AlertDialogTitle><AlertDialogDescription>本地候选仍保留，未覆盖其它编辑的权限或任务决定。只有确认后才能放弃本地候选并重新加载。</AlertDialogDescription></AlertDialogHeader><AlertDialogFooter><AlertDialogCancel>保留本地候选</AlertDialogCancel><AlertDialogAction className="bg-red-700 text-white" onClick={() => { setConflictOpen(false); void handleLoadSession(session, true); }}>放弃本地并重新加载</AlertDialogAction></AlertDialogFooter></AlertDialogContent>
       </AlertDialog>
-      <AlertDialog open={!!pendingAuditText} onOpenChange={open => { if (!open) setPendingAuditText(null); }}>
+      <AlertDialog open={!!pendingAuditText} onOpenChange={open => { if (!open) { setPendingAuditText(null); if (!intentDecisionRef.current) pendingAuditAttachmentsRef.current = undefined; } }}>
         <AlertDialogContent><AlertDialogHeader><AlertDialogTitle>只审核这篇稿件？</AlertDialogTitle><AlertDialogDescription>Agent 将保留原文，只输出审核报告。选择后继续本流程。</AlertDialogDescription></AlertDialogHeader><AlertDialogFooter><AlertDialogCancel onClick={() => confirmIntent('write')}>继续写作</AlertDialogCancel><AlertDialogAction className="bg-red-700 text-white" onClick={() => confirmIntent('audit')}>只审核，不改原文</AlertDialogAction></AlertDialogFooter></AlertDialogContent>
       </AlertDialog>
     </div>

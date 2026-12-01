@@ -39,28 +39,30 @@ function Workspace({ account }: { account?: WebAccount }) {
 
   // Page transition state
   const [displayPage, setDisplayPage] = useState(page);
-  const [pageFading, setPageFading] = useState(false);
+  const [generatorVisited, setGeneratorVisited] = useState(() => displayPage === 'generator');
+
+  useEffect(() => {
+    if (displayPage === 'generator') setGeneratorVisited(true);
+  }, [displayPage]);
   const navigateTo = (newPage: Parameters<typeof Layout>[0]['current']) => {
-    if (newPage === displayPage || pageFading) return;
+    if (newPage === displayPage) return;
     if (newPage !== 'generator') setAuditOnlyLaunch(false);
     setPage(newPage);
+    setDisplayPage(newPage);
     void track('page_viewed', { page: newPage }).catch(console.error);
+    const nextHash = newPage === 'inbox' ? '#mail' : '';
     if (newPage === 'inbox' || window.location.hash === '#mail') {
-      window.history.replaceState(window.history.state, '', window.location.pathname + window.location.search + (newPage === 'inbox' ? '#mail' : ''));
+      window.history.replaceState(window.history.state, '', window.location.pathname + window.location.search + nextHash);
     }
-    setPageFading(true);
-    setTimeout(() => {
-      setDisplayPage(newPage);
-      setPageFading(false);
-    }, 150);
   };
 
   useEffect(() => {
+    const initialPage = window.location.hash === '#mail' ? 'inbox' : 'dashboard';
     initDb()
       .then(() => import('@/lib/browserDb').then(({ scrubLocalApiKeys }) => scrubLocalApiKeys()))
       .then(() => {
         void track('app_opened', { appVersion: APP_VERSION }).catch(console.error);
-        void track('page_viewed', { page }).catch(console.error);
+        void track('page_viewed', { page: initialPage }).catch(console.error);
         setReady(true);
         void getDb().then(db => db.sync?.()).catch(() => {});
       })
@@ -91,19 +93,24 @@ function Workspace({ account }: { account?: WebAccount }) {
     <>
       <Layout current={page} onNavigate={navigateTo} account={account}>
         <ErrorBoundary>
-          <div className="h-full" style={{
-            opacity: pageFading ? 0 : 1,
-            transition: 'opacity 0.15s ease-out',
-          }}>
-            {displayPage === 'dashboard' && <Dashboard onNavigate={(p) => navigateTo(p)} onAuditOnly={() => { setAuditOnlyLaunch(true); navigateTo('generator'); }} />}
-            {displayPage === 'settings' && <Settings onOpenMailbox={() => navigateTo('inbox')} />}
-            {displayPage === 'library' && (
-              <Library
-                onNavigate={(p) => navigateTo(p as Parameters<typeof Layout>[0]['current'])}
-              />
+          <div className="h-full">
+            {displayPage !== 'generator' && (
+              <div key={displayPage} className="motion-surface-enter h-full">
+                {displayPage === 'dashboard' && <Dashboard onNavigate={(p) => navigateTo(p)} onAuditOnly={() => { setAuditOnlyLaunch(true); navigateTo('generator'); }} />}
+                {displayPage === 'settings' && <Settings onOpenMailbox={() => navigateTo('inbox')} />}
+                {displayPage === 'library' && (
+                  <Library
+                    onNavigate={(p) => navigateTo(p as Parameters<typeof Layout>[0]['current'])}
+                  />
+                )}
+                {displayPage === 'inbox' && <WebInbox />}
+              </div>
             )}
-            {displayPage === 'generator' && <Generator auditOnlyLaunch={auditOnlyLaunch} />}
-            {displayPage === 'inbox' && <WebInbox />}
+            {(generatorVisited || displayPage === 'generator') && (
+              <div className={displayPage === 'generator' ? 'motion-surface-enter h-full' : 'hidden'} hidden={displayPage !== 'generator'}>
+                <Generator auditOnlyLaunch={auditOnlyLaunch} activePage={displayPage === 'generator'} />
+              </div>
+            )}
           </div>
         </ErrorBoundary>
       </Layout>

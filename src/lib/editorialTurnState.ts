@@ -48,7 +48,7 @@ function latestMessageId(s: EditorialSession): string | undefined {
 export function optionChoiceForLabel(label: string): NonNullable<QuestionOption['choice']> {
   const text = label.trim();
   if (/^(不允许|拒绝|不授权)/.test(text)) return 'deny';
-  if (/^(允许|同意|授权)/.test(text)) return 'grant';
+  if (/^(允许|同意|授权)|自由创作/.test(text)) return 'grant';
   if (text.includes('不含') || text.includes('省略')) return 'omit';
   return 'supply';
 }
@@ -155,7 +155,8 @@ function applyAnswerClaims(s: EditorialSession, projection: EditorTurnProjection
   const claimByGap = new Map<string, string>();
   for (const answer of projection.answers) {
     if (answer.choice !== 'supply' || answer.value === undefined || answer.method === 'confirmation') continue;
-    if (['我补充', '用工作台已有素材'].includes(answerOptionLabel(s, answer) ?? '')) continue;
+    const label = answerOptionLabel(s, answer) ?? '';
+    if (label.startsWith('我补充') || label === '用工作台已有素材') continue;
     const gap = s.gaps.find(candidate => candidate.id === answer.gapId);
     const requirement = s.task.requirements.find(item => item.id === gap?.requirementId);
     const selector = requirement?.selector ?? gap?.selector;
@@ -170,7 +171,10 @@ function applyAnswerClaims(s: EditorialSession, projection: EditorTurnProjection
   const decided = new Set(projection.decisions.map(decision => decision.gapId));
   // Confirmation choices are answered by the selected option, not by a claim grounded
   // in the message text; they must not be reported as rejected answers.
-  const rejected = (answer: AnswerRecord) => answer.choice === 'supply' && answer.method !== 'confirmation' && answerOptionLabel(s, answer) !== '用工作台已有素材' && !decided.has(answer.gapId);
+  const rejected = (answer: AnswerRecord) => {
+    const label = answerOptionLabel(s, answer) ?? '';
+    return answer.choice === 'supply' && answer.method !== 'confirmation' && !label.startsWith('我补充') && label !== '用工作台已有素材' && !decided.has(answer.gapId);
+  };
   if (!claims.length) {
     return { session: s, claimByGap, rejectedGaps: projection.answers.filter(rejected).map(answer => answer.gapId) };
   }
@@ -270,9 +274,10 @@ export function applyEditorTurn(session: EditorialSession, message: EditorMessag
 
   const { session: claimed, claimByGap, rejectedGaps } = applyAnswerClaims(s, projection, message.messageId);
   let next = claimed;
-  const fictionAnswers = projection.answers.filter(answer => answer.choice === 'grant' && answerOptionLabel(s, answer) === '允许虚构');
+  const isFictionOption = (label?: string) => label === '允许虚构' || label === '基于常见校园场景自由创作';
+  const fictionAnswers = projection.answers.filter(answer => answer.choice === 'grant' && isFictionOption(answerOptionLabel(s, answer)));
   const grantedGaps = new Set<string>();
-  for (const answer of projection.answers.filter(answer => answer.choice === 'grant' && answerOptionLabel(s, answer) !== '允许虚构')) {
+  for (const answer of projection.answers.filter(answer => answer.choice === 'grant' && !isFictionOption(answerOptionLabel(s, answer)))) {
     const gap = next.gaps.find(candidate => candidate.id === answer.gapId);
     const subjectId = gap?.selector?.scopeId;
     if (!subjectId) continue;
@@ -300,7 +305,7 @@ export function applyEditorTurn(session: EditorialSession, message: EditorMessag
   const existingDecisions = next.gapDecisions ?? [];
   next.gapDecisions = [...existingDecisions, ...projection.decisions.filter(decision => !existingDecisions.some(existing => existing.id === decision.id)), ...fictionDecisions.filter(decision => !existingDecisions.some(existing => existing.id === decision.id))];
 
-  if (projection.answers.some(answer => answerOptionLabel(s, answer) === '我补充')) {
+  if (projection.answers.some(answer => answerOptionLabel(s, answer)?.startsWith('我补充'))) {
     next.questionBatches = (next.questionBatches ?? []).map(candidate => candidate.id === batch.id ? { ...candidate, status: 'active' as const } : candidate);
     next.activeBatchId = batch.id; next.phase = 'waiting_input';
     if (next.revision === session.revision) bump();

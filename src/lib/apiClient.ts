@@ -1,6 +1,8 @@
-import { currentWebWorkspace } from './webWorkspace';
-import { loadSettings } from './settingsStorage';
-import { isWebApp } from './platform';
+import { currentWebWorkspace } from '@/lib/webWorkspace';
+import { loadSettings } from '@/lib/settingsStorage';
+import { isWebApp } from '@/lib/platform';
+import { loadUserApiKey } from '@/lib/userApiKey';
+import { loadPromptTemplates, applyPromptTemplate } from '@/lib/promptStorage';
 import type { AppSettings, AuditUsage } from '@/types';
 
 export interface LLMResponse {
@@ -37,6 +39,7 @@ async function proxyFetch(
   url: string,
   options: { method: string; headers: Record<string, string>; body: string },
   signal?: AbortSignal,
+  userApiKey?: string,
 ): Promise<{ status: number; body: string }> {
   const controller = new AbortController();
   const abort = () => controller.abort();
@@ -48,15 +51,20 @@ async function proxyFetch(
     if (isWebApp) {
       requestUrl = import.meta.env.BASE_URL + 'model/' + (url.includes('/images/generations') ? 'images/generations' : 'chat/completions');
     }
-    const headers = isWebApp ? { 'Content-Type': 'application/json' } : options.headers;
-    const response = await fetch(requestUrl, {
-      ...options, signal: controller.signal, headers,
-      ...(isWebApp ? {
-        credentials: requestUrl.startsWith('/') ? 'same-origin' as const : 'omit' as const,
-        redirect: 'error' as const,
-        headers: requestUrl.startsWith('/') ? { ...headers, 'X-FoeFlow-Workspace': currentWebWorkspace() ?? '' } : headers,
-      } : {}),
-    });
+    const headers: Record<string, string> = isWebApp ? { 'Content-Type': 'application/json' } : options.headers;
+    const isLocalPath = requestUrl.startsWith('/');
+    const webHeaders: Record<string, string> = { ...headers };
+    if (isLocalPath) {
+      webHeaders['X-FoeFlow-Workspace'] = currentWebWorkspace() ?? '';
+      if (userApiKey) webHeaders['X-FoeFlow-Api-Key'] = userApiKey;
+    }
+    const fetchInit: RequestInit = { ...options, signal: controller.signal, headers };
+    if (isWebApp) {
+      fetchInit.credentials = isLocalPath ? 'same-origin' : 'omit';
+      fetchInit.redirect = 'error';
+      fetchInit.headers = webHeaders;
+    }
+    const response = await fetch(requestUrl, fetchInit);
     const body = await response.text();
     if (controller.signal.aborted) throw new DOMException('请求已取消', 'AbortError');
     return { status: response.status, body };
@@ -80,7 +88,8 @@ export async function callSchoolLLM(
   if (signal?.aborted) throw new DOMException('任务已停止', 'AbortError');
   const settings = configuration ?? await loadSettings();
   if (signal?.aborted) throw new DOMException('任务已停止', 'AbortError');
-  if (!isWebApp && (!settings.apiUrl || !settings.apiKey)) {
+  const userApiKey = (configuration?.apiKey?.trim()) || loadUserApiKey();
+  if (!isWebApp && (!settings.apiUrl || !(settings.apiKey || userApiKey))) {
     throw new Error('API 配置不完整，请先在设置中填写');
   }
   const modelName = settings.modelName || 'default';
@@ -91,17 +100,22 @@ export async function callSchoolLLM(
   const startedAt = Date.now();
   const response = await proxyFetch(settings.apiUrl, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${settings.apiKey}` },
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${settings.apiKey || userApiKey}` },
     body: JSON.stringify(body),
-  }, signal);
+  }, signal, userApiKey);
   const latencyMs = Date.now() - startedAt;
   if (response.status !== 200) throw new Error(`API 请求失败：${response.status}`);
-  const data = JSON.parse(response.body) as {
+  let data: {
     choices?: Array<{ message?: { content?: string }; finish_reason?: string }>;
     model?: string;
     usage?: APIUsage;
     error?: { message?: string };
   };
+  try {
+    data = JSON.parse(response.body);
+  } catch {
+    throw new Error('API 返回数据格式异常');
+  }
   if (data.error?.message) throw new Error(`API 错误：${data.error.message}`);
   const choice = data.choices?.[0];
   if (choice?.finish_reason === 'length') throw new Error('模型输出被长度限制截断，请缩短素材或提高输出长度设置');
@@ -110,8 +124,6 @@ export async function callSchoolLLM(
   if (typeof content !== 'string' || !content.trim()) throw new Error('模型返回了空内容，请重试');
   return { content, usage: readUsage(data.usage), latencyMs, modelName, responseModelName: data.model ?? null };
 }
-
-import { loadPromptTemplates, applyPromptTemplate } from './promptStorage';
 
 const RULE_DESCRIPTIONS: Record<string, string> = {
   typo: '错别字检查',
@@ -213,21 +225,23 @@ export async function callSchoolLLMWithImages(
     method: 'POST',
     headers: requestHeaders,
     body: requestBody,
-  });
+  }, undefined, loadUserApiKey());
   const latencyMs = Date.now() - startedAt;
 
-  console.log('[callSchoolLLMWithImages] Response status:', response.status);
-
   if (response.status !== 200) {
-    console.error('[callSchoolLLMWithImages] Error response:', response.body);
     throw new Error(`API 请求失败：${response.status} ${response.body}`);
   }
 
-  const data = JSON.parse(response.body) as {
+  let data: {
     choices?: [{ message?: { content?: string } }];
     model?: string;
     usage?: APIUsage;
   };
+  try {
+    data = JSON.parse(response.body);
+  } catch {
+    throw new Error('API 返回数据格式异常');
+  }
   const content = data.choices?.[0]?.message?.content ?? '';
   return { content, usage: readUsage(data.usage), latencyMs, modelName, responseModelName: data.model ?? null };
 }
@@ -262,8 +276,6 @@ export async function callImageAPI(
   const baseUrl = settings.apiUrl.replace(/\/open\/api\/v1\/chat\/completions$/, '').replace(/\/$/, '');
   const imageUrl = `${baseUrl}/open/api/v1/images/generations`;
 
-  console.log('[callImageAPI] Requesting:', imageUrl);
-
   const requestBody = JSON.stringify({
     model: 'ecnu-image',
     prompt: prompt,
@@ -279,18 +291,17 @@ export async function callImageAPI(
     method: 'POST',
     headers: requestHeaders,
     body: requestBody,
-  });
-
-  console.log('[callImageAPI] Response status:', response.status);
+  }, undefined, loadUserApiKey());
 
   if (response.status !== 200) {
-    console.error('[callImageAPI] Error response:', response.body);
     throw new Error(`文生图 API 请求失败：${response.status} ${response.body}`);
   }
 
-  const data = JSON.parse(response.body) as ImageGenerationResponse;
-  console.log('[callImageAPI] Response data:', data);
-  return data;
+  try {
+    return JSON.parse(response.body) as ImageGenerationResponse;
+  } catch {
+    throw new Error('文生图 API 返回数据格式异常');
+  }
 }
 
 export async function callSchoolLLMStream(
@@ -316,7 +327,7 @@ export async function callSchoolLLMStream(
 
   const { body, status } = await proxyFetch(settings.apiUrl, {
     method: 'POST', headers: requestHeaders, body: requestBody,
-  });
+  }, undefined, loadUserApiKey());
   if (status !== 200) throw new Error(`API 请求失败：${status}`);
 
   // Parse SSE format line by line and simulate streaming

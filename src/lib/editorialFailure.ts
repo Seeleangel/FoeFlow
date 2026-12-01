@@ -108,7 +108,7 @@ export function deriveFailureView(session: EditorialSession): { stop?: StopRecor
     ...(session.lastRun?.agentDiagnostics ?? []),
     ...session.diagnostics.filter(diagnostic => gateEffectOf(diagnostic) !== 'block'),
     ...remainingBlocks,
-  ]);
+  ]).filter(diagnostic => diagnostic.code !== 'library_searched');
   return { ...(stop ? { stop } : synthesized ? { stop: synthesized } : {}), diagnostics };
 }
 

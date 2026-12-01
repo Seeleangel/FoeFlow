@@ -1,6 +1,6 @@
 import { useState } from 'react';
-import type { WebAccount } from './WebAccountGate';
-import { showToast } from './ui/toaster';
+import type { WebAccount } from '@/components/WebAccountGate';
+import { showToast } from '@/components/ui/toaster';
 import { isWebApp, publicAsset } from '@/lib/platform';
 import { PenTool, Library, Settings, Home, Mail, LogOut } from 'lucide-react';
 
@@ -23,6 +23,20 @@ const NAV_ITEMS = [
 export default function Layout({ current, onNavigate, children, account }: LayoutProps) {
   const [signingOut, setSigningOut] = useState(false);
   const compactGenerator = isWebApp && current === 'generator';
+  const webSidebarWidthClass = compactGenerator ? 'sm:w-16 min-[1536px]:w-56' : 'sm:w-56';
+  const sidebarLayoutClass = isWebApp
+    ? `w-full border-b sm:h-full sm:border-r ${webSidebarWidthClass}`
+    : 'w-64 h-screen border-r';
+  const webNavItemLayoutClass = compactGenerator
+    ? 'sm:justify-center sm:gap-0 sm:px-2 min-[1536px]:justify-start min-[1536px]:gap-3 min-[1536px]:px-3'
+    : 'sm:justify-start sm:gap-3 sm:px-3';
+  const navItemLayoutClass = isWebApp
+    ? `flex-col justify-center gap-1 px-1 text-xs sm:flex-row sm:text-sm ${webNavItemLayoutClass}`
+    : 'gap-3 px-3';
+  let accountFooterVisibilityClass = '';
+  if (isWebApp) {
+    accountFooterVisibilityClass = compactGenerator ? 'hidden min-[1536px]:block' : 'hidden sm:block';
+  }
   async function signOut() {
     if (!account || signingOut) return;
     setSigningOut(true);
@@ -34,7 +48,7 @@ export default function Layout({ current, onNavigate, children, account }: Layou
   return (
     <div className={`flex h-screen w-full overflow-hidden ${isWebApp ? 'h-dvh flex-col sm:flex-row foe-web' : ''}`} style={{ backgroundColor: '#FAF9F6' }}>
       {/* 侧边导航 */}
-      <aside className={`bg-white border-stone-200 flex flex-col shadow-sm flex-shrink-0 ${isWebApp ? `w-full border-b sm:h-full sm:border-r ${compactGenerator ? 'sm:w-16 min-[1536px]:w-56' : 'sm:w-56'}` : 'w-64 h-screen border-r'}`}>
+      <aside className={`bg-white border-stone-200 flex flex-col shadow-sm flex-shrink-0 transition-[width] duration-240 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none ${sidebarLayoutClass}`}>
         {/* 品牌区域 - 固定高度 */}
         <div className={`h-16 px-5 border-b border-stone-100 flex items-center gap-3 flex-shrink-0 ${compactGenerator ? 'sm:px-4 min-[1536px]:px-5' : ''}`}>
           <img
@@ -45,7 +59,6 @@ export default function Layout({ current, onNavigate, children, account }: Layou
           />
           <div className={compactGenerator ? 'min-w-0 sm:hidden min-[1536px]:block' : 'min-w-0'}>
             <div className="text-sm font-semibold text-stone-900 leading-none truncate">{isWebApp ? 'FoeFlow' : '未来教育引领者'}</div>
-            <div className="text-xs text-stone-500 mt-1 truncate">{isWebApp ? '网页版 · 内容工作台' : '公众号管理工具'}</div>
           </div>
           {account && <div className="ml-auto flex min-w-0 items-center gap-1 sm:hidden">
             <span className="max-w-20 truncate text-xs text-stone-600">{account.username}</span>
@@ -64,7 +77,7 @@ export default function Layout({ current, onNavigate, children, account }: Layou
                 aria-current={isActive ? 'page' : undefined}
                 aria-label={compactGenerator ? item.label : undefined}
                 onClick={() => onNavigate(item.id)}
-                className={`w-full flex items-center py-2.5 rounded-lg text-left ${isWebApp ? `flex-col justify-center gap-1 px-1 text-xs sm:flex-row sm:text-sm ${compactGenerator ? 'sm:justify-center sm:gap-0 sm:px-2 min-[1536px]:justify-start min-[1536px]:gap-3 min-[1536px]:px-3' : 'sm:justify-start sm:gap-3 sm:px-3'}` : 'gap-3 px-3'} transition-all duration-200 group ${
+                className={`w-full flex items-center py-2.5 rounded-lg text-left ${navItemLayoutClass} active:scale-[0.98] transition-[background-color,color,transform,box-shadow] duration-160 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none group ${
                   isActive
                     ? 'bg-red-50 text-red-700 font-medium shadow-sm'
                     : 'text-stone-600 hover:bg-stone-50 hover:text-stone-900'
@@ -83,15 +96,14 @@ export default function Layout({ current, onNavigate, children, account }: Layou
         </nav>
 
         {/* 底部信息 - 固定 */}
-        <div className={`p-4 border-t border-stone-100 flex-shrink-0 ${isWebApp ? compactGenerator ? 'hidden min-[1536px]:block' : 'hidden sm:block' : ''}`}>
-          {account && <div className="mb-3 flex items-center justify-between gap-2 text-xs text-stone-600">
-            <span className="min-w-0 truncate">{account.username}</span>
-            <button type="button" disabled={signingOut} onClick={signOut} className="flex shrink-0 items-center gap-1 rounded p-1 hover:bg-stone-100"><LogOut className="size-4" />退出登录</button>
-          </div>}
-          <div className="text-xs text-stone-500 text-center">
-            {isWebApp ? '稿件保存在此浏览器' : '华东师范大学教育学部'}
+        {account && (
+          <div className={`p-4 border-t border-stone-200/80 flex-shrink-0 ${accountFooterVisibilityClass}`}>
+            <div className="flex items-center justify-between gap-2 text-xs text-stone-600">
+              <span className="min-w-0 truncate">{account.username}</span>
+              <button type="button" disabled={signingOut} onClick={signOut} className="flex shrink-0 items-center gap-1 rounded p-1 hover:bg-stone-100"><LogOut className="size-4" />退出登录</button>
+            </div>
           </div>
-        </div>
+        )}
       </aside>
 
       {/* 主内容区 */}

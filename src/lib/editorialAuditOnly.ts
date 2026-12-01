@@ -24,7 +24,30 @@ export async function classifyAuditOnlyIntent(text: string, signal: AbortSignal)
   return response.content.trim().includes('audit_only');
 }
 
+export function hasPastedArticleContent(text: string): boolean {
+  const lines = text.trim().split('\n');
+  const colon = lines[0]?.search(/[:：]/) ?? -1;
+  const source = (lines.length > 1 && explicitAuditOnlyIntent(lines[0])
+    ? lines.slice(1).join('\n')
+    : colon >= 0 && explicitAuditOnlyIntent(lines[0])
+      ? lines[0].slice(colon + 1)
+      : text).trim();
+  if (!source) return false;
+  return (source.includes('\n') && source.length >= 40) || /^#\s+\S/.test(source) || source.length >= 80;
+}
+
 export function prepareAuditOnlySession(session: EditorialSession, text: string): void {
+  if (session.candidate && !hasPastedArticleContent(text)) {
+    const keepLayout = session.layout?.contentHash === session.candidate.contentHash;
+    session.candidate = { ...session.candidate, origin: 'user' };
+    session.mode = 'audit_only';
+    session.phase = 'writing';
+    session.selectedOutput = 'candidate';
+    delete session.review;
+    if (!keepLayout) delete session.layout;
+    delete session.gate;
+    return;
+  }
   const lines = text.split('\n');
   const colon = lines[0].search(/[:：]/);
   const source = lines.length > 1 && explicitAuditOnlyIntent(lines[0]) ? lines.slice(1).join('\n') : colon >= 0 && explicitAuditOnlyIntent(lines[0]) ? lines[0].slice(colon + 1) : text;

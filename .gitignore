@@ -33,5 +33,6 @@ coverage/
 /STYLE_LEARNING.md
 
 .foeflow/
+.playwright-mcp/
 
 scripts/ui-*.png

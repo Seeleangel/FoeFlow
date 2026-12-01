@@ -138,3 +138,30 @@ test('upgrade keeps existing credentials and migrates the mail-only session cook
   assert.ok(cookies[0].startsWith('foeflow_session=' + token + '; Path=/foeflow/;'));
   assert.match(cookies[1], /^foeflow_mail_session=; Path=\/foeflow\/mail\/;.*Max-Age=0/);
 });
+
+test('research search route accepts query strings and returns structured results', async (t) => {
+  const folder = mkdtempSync(join(tmpdir(), 'foeflow-research-test-'));
+  const dbPath = join(folder, 'mail.sqlite');
+  const origin = 'https://foeflow.test';
+  const server = createMailServer({ dbPath, key: randomBytes(32), origin });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => {
+    await new Promise((resolve) => server.close(resolve));
+    rmSync(folder, { recursive: true, force: true });
+  });
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const signup = await fetch(`${base}/foeflow/mail/register`, {
+    method: 'POST',
+    headers: { Origin: origin, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: 'researcher', password: 'fixture-password-only' }),
+  });
+  assert.equal(signup.status, 200);
+  const cookie = signup.headers.getSetCookie()[0].split(';')[0];
+  const response = await fetch(`${base}/foeflow/research/search?q=%E5%B0%8F%E9%9B%AA%E8%8A%82%E6%B0%94`, {
+    headers: { Cookie: cookie },
+  });
+  assert.equal(response.status, 200);
+  const data = await response.json();
+  assert.equal(data.query, '小雪节气');
+  assert.ok(Array.isArray(data.results) && data.results.length > 0);
+});

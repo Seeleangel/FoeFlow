@@ -32,9 +32,13 @@ export async function openBrowserDb(workspace: string) {
   let pending: Operation<unknown>[] = []
   let flushTimer: ReturnType<typeof setTimeout> | undefined
   let flushing: Promise<void> | undefined
+  let dirtyFromChannel = false
   const channel = typeof BroadcastChannel === 'undefined' ? undefined : new BroadcastChannel(`foeflow-db:${workspace}`)
   channel?.addEventListener('message', () => {
-    if (pending.length || flushing) return
+    if (pending.length || flushing) {
+      dirtyFromChannel = true
+      return
+    }
     cache?.close()
     cache = undefined
     cachePromise = undefined
@@ -67,7 +71,16 @@ export async function openBrowserDb(workspace: string) {
           // Replay every optimistic operation on the latest snapshot so another
           // tab's committed writes are never replaced by a stale local cache.
           db = new SQL.Database(request.result)
-          for (const operation of batch) operation(db)
+          for (const operation of batch) {
+            try {
+              db.run('SAVEPOINT foeflow_op')
+              operation(db)
+              db.run('RELEASE SAVEPOINT foeflow_op')
+            } catch (opErr) {
+              try { db.run('ROLLBACK TO SAVEPOINT foeflow_op'); db.run('RELEASE SAVEPOINT foeflow_op'); } catch { /* ignore */ }
+              console.error('[browserDb] isolated failed operation:', opErr)
+            }
+          }
           store.put(db.export(), key)
         } catch (error) {
           failure = error
@@ -101,7 +114,15 @@ export async function openBrowserDb(workspace: string) {
     if (flushing) return flushing
     flushing = (async () => {
       while (pending.length) await flushBatch()
-    })().finally(() => { flushing = undefined })
+    })().finally(() => {
+      flushing = undefined
+      if (dirtyFromChannel && !pending.length) {
+        dirtyFromChannel = false
+        cache?.close()
+        cache = undefined
+        cachePromise = undefined
+      }
+    })
     return flushing
   }
 
@@ -134,6 +155,7 @@ export async function openBrowserDb(workspace: string) {
       const db = await loadCache();
       try {
         const report = await syncWorkspace(db, operation => {
+          operation(db);
           pending.push(operation as Operation<unknown>);
         });
         await flush();
@@ -147,6 +169,7 @@ export async function openBrowserDb(workspace: string) {
       await flush();
       const db = await loadCache();
       await resolveConflict(db, table, rowId, useLocal, operation => {
+        operation(db);
         pending.push(operation as Operation<unknown>);
       });
       await flush();

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { getDateBasedSuggestions, getCachedSuggestions, prefetchSuggestions } from '../../src/lib/dateSuggestions';
+import { getDateBasedSuggestions, getSmartTopicSuggestions, getCachedSuggestions, prefetchSuggestions } from '../../src/lib/dateSuggestions';
 
 vi.mock('@/lib/ai', () => ({
   callAI: vi.fn().mockRejectedValue(new Error('AI unavailable')),
@@ -56,6 +56,13 @@ describe('getDateBasedSuggestions', () => {
     const suggestions = getDateBasedSuggestions();
     expect(suggestions.length).toBe(3);
     expect(suggestions.every((s) => typeof s === 'string' && s.length > 0)).toBe(true);
+  });
+
+  it('returns structured solar-term and festival topic cards for late November', () => {
+    const topics = getSmartTopicSuggestions(new Date('2026-11-23'));
+    expect(topics).toHaveLength(3);
+    expect(topics.map(t => t.tag)).toEqual(['小雪 · 节气', '感恩季 · 节日', '大雪 · 节气']);
+    expect(topics.every(t => t.dateLabel && t.prompt)).toBe(true);
   });
 });
 

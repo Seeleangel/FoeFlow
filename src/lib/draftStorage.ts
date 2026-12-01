@@ -1,4 +1,5 @@
 import { getDb } from '@/hooks/useDb';
+import { publicDraftFields, requireConfirmedOutput } from './editorialOutput';
 import type { GeneratedDraft } from '@/types';
 
 export interface DraftRow {
@@ -66,7 +67,6 @@ export async function deleteDraft(id: string): Promise<void> {
 
 /** Agent workspace drafts contain no session, evidence, notes, gaps or permissions. */
 export async function saveConfirmedEditorialDraft(session: import('./editorialTypes').EditorialSession, templateId: string): Promise<string> {
- const {requireConfirmedOutput,publicDraftFields}=await import('./editorialOutput');
  const fields=publicDraftFields(requireConfirmedOutput(session));
  const id = crypto.randomUUID();
  await saveDraft({id,templateId,mode:'generator-draft',...fields,createdAt:Date.now()});

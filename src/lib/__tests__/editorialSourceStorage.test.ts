@@ -17,9 +17,22 @@ describe('real local source storage adapter boundaries', () => {
   });
   it('discovery exposes IDs/version hashes and bounded snippets, not full-text fulfillment receipts', async () => {
     const content = 'Source '.repeat(200); select.mockResolvedValueOnce([{ id: 'a',title: 'Source',content }]).mockResolvedValueOnce([]);
-    const result = await searchEditorialLibraryDocuments('Source'); expect(result).toHaveLength(1); expect(result[0]).toEqual({ documentId: 'article:a',title: 'Source',snippet: content.slice(0,720),contentHash: hashText(content) }); expect(result[0]).not.toHaveProperty('receipt'); expect(select.mock.calls[1][0]).toContain("mode != 'generator-session'");
+    const result = await searchEditorialLibraryDocuments('Source'); expect(result).toHaveLength(1); expect(result[0]).toEqual({ documentId: 'article:a',title: 'Source',snippet: content.slice(0,160),contentHash: hashText(content) }); expect(result[0]).not.toHaveProperty('receipt'); expect(select.mock.calls[1][0]).toContain("mode != 'generator-session'");
   });
   it('unknown document selectors cannot trigger another storage/file/network target', async () => {
     expect(await readEditorialLibraryDocument('https://untrusted.invalid/document')).toBeUndefined(); expect(select).not.toHaveBeenCalled();
+  });
+  it('ranks search results by title/term relevance, centers <=160 char snippets, and caps at top 8', async () => {
+    const articles = Array.from({ length: 10 }, (_, idx) => ({
+      id: `art-${idx}`,
+      title: idx === 5 ? '影子校长第十期结项答辩会' : `普通校园活动记录 ${idx}`,
+      content: `${'前置背景介绍文字。'.repeat(10)}这里提到了影子校长项目的深度研修体会与收获。${'后续总结文字。'.repeat(10)}`,
+    }));
+    select.mockResolvedValueOnce(articles).mockResolvedValueOnce([]);
+    const results = await searchEditorialLibraryDocuments('影子校长 结项');
+    expect(results).toHaveLength(8);
+    expect(results[0].documentId).toBe('article:art-5');
+    expect(results.every(r => r.snippet.length <= 160)).toBe(true);
+    expect(results[1].snippet).toContain('影子校长');
   });
 });

@@ -1,13 +1,13 @@
 import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { EditorialFailureCard } from '../EditorialFailureCard';
-import { QuestionBatchCard } from '../QuestionBatchCard';
-import { EditorialStatusPanel, editorialCheckCount } from '../EditorialStatusPanel';
-import AgentRunCard from '../AgentRunCard';
-import ConversationPanel from '../ConversationPanel';
+import { EditorialFailureCard } from '@/components/generator/EditorialFailureCard';
+import { QuestionBatchCard } from '@/components/generator/QuestionBatchCard';
+import { EditorialStatusPanel, editorialCheckCount } from '@/components/generator/EditorialStatusPanel';
+import AgentRunCard from '@/components/generator/AgentRunCard';
+import ConversationPanel, { type RunHistoryEntry } from '@/components/generator/ConversationPanel';
+import SessionNav from '@/components/generator/SessionNav';
 import { currentInputKey } from '@/lib/editorialTypes';
 import type { QuestionBatch, StopAction, StopRecord, RunReport } from '@/lib/editorialTypesV3';
-import type { AuditRecord } from '@/types';
 import type { EditorialSession } from '@/lib/editorialTypes';
 import { uiReady } from '@/lib/__tests__/editorialUiFixture';
 vi.mock('@/lib/platform', () => ({ isWebApp: true }));
@@ -298,17 +298,257 @@ describe('conversation question notice and card submission record', () => {
     fireEvent.click(screen.getByRole('button', { name: '提交回答' }));
     expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({ batchId: 'q-chat', slots: [{ gapId: 'g1', value: '30 人' }], text: expect.stringContaining('[卡片提交记录]'), bubbleText: '已提交 1 项回答：活动' }));
   });
-  it('orders each instruction, run and milestones chronologically with sorted audit counts', () => {
+  it('orders user messages and runs chronologically and routes inline milestone links inside AgentRunCard', () => {
     const run = (runId: string, time: number): RunReport => ({ runId, startedAt: new Date(time).toISOString(), endedAt: new Date(time + 400).toISOString(), outcome: 'ready', modelCalls: [], agentDiagnostics: [] });
-    const audit = (id: string, createdAt: number, count: number): AuditRecord => ({ id, inputType: 'text', inputContent: id, resultJson: { issues: Array.from({ length: count }, () => ({ ruleId: 'typo', dimension: 'text', severity: 'high', location: 'x', message: 'x', suggestion: '' })), parseStatus: 'ok' }, usage: null, latencyMs: 1, modelName: 'm', feedback: {}, sessionId: 's', inputHash: id, promptHash: 'p', createdAt });
     const messages = [
       { role: 'user' as const, content: '第一轮', timestamp: new Date(1000), isHistorical: true },
       { role: 'assistant' as const, content: '完成一', timestamp: new Date(3000), isHistorical: true },
       { role: 'user' as const, content: '第二轮', timestamp: new Date(4000), isHistorical: true },
       { role: 'assistant' as const, content: '完成二', timestamp: new Date(6000), isHistorical: true },
     ];
-    const { container } = render(<ConversationPanel {...props} messages={messages} runs={[{ runId: 'r1', events: [], report: run('r1', 2000) }, { runId: 'r2', events: [], report: run('r2', 5000) }]} records={[audit('new', 5500, 0), audit('old', 2500, 1)]} />);
-    expect([...container.querySelectorAll('[data-timeline-kind]')].map(node => node.getAttribute('data-timeline-kind'))).toEqual(['user', 'run', 'audit', 'assistant', 'user', 'run', 'audit', 'assistant']);
-    expect(screen.getByText('审核报告 · 第 2 轮 · 0 条问题')).toBeInTheDocument();
+    const auditEvent = { tool: 'audit' as const, status: 'progress' as const, code: 'audit_recorded', changedIds: [], events: [], allowedNext: [], diagnostics: [] };
+    const layoutEvent = { tool: 'layout' as const, status: 'progress' as const, code: 'layout_recorded', changedIds: [], events: [], allowedNext: [], diagnostics: [] };
+    const onOpenWorkspace = vi.fn();
+    const { container } = render(<ConversationPanel {...props} onOpenWorkspace={onOpenWorkspace} messages={messages} runs={[{ runId: 'r1', events: [auditEvent], report: run('r1', 2000) }, { runId: 'r2', events: [layoutEvent], report: run('r2', 5000) }]} records={[]} />);
+    expect([...container.querySelectorAll('[data-timeline-kind]')].map(node => node.getAttribute('data-timeline-kind'))).toEqual(['user', 'run', 'assistant', 'user', 'run', 'assistant']);
+    const triggers = screen.getAllByRole('button', { name: /Agent · 已完成/ });
+    expect(triggers[0]).toHaveAttribute('aria-expanded', 'true');
+    expect(triggers[1]).toHaveAttribute('aria-expanded', 'true');
+    fireEvent.click(screen.getByRole('button', { name: '查看报告' }));
+    fireEvent.click(screen.getByRole('button', { name: '查看预览' }));
+    expect(onOpenWorkspace).toHaveBeenNthCalledWith(1, 'audit');
+    expect(onOpenWorkspace).toHaveBeenNthCalledWith(2, 'preview');
+  });
+  it('skips rendering empty 0-step AgentRunCard after a natural-language chat turn finishes', () => {
+    const run: RunReport = { runId: 'r-chat', startedAt: new Date(2000).toISOString(), endedAt: new Date(2100).toISOString(), outcome: 'needs_editor', modelCalls: [], agentDiagnostics: [], timeline: [{ seq: 1, type: 'text.delta', payload: { text: '你好！', status: 'done' } }] };
+    const { container } = render(<ConversationPanel {...props} messages={[{ role: 'user', content: '你好', timestamp: new Date(1000) }, { role: 'assistant', content: '你好！', timestamp: new Date(3000) }]} runs={[{ runId: 'r-chat', events: [], report: run }]} />);
+    expect(container.querySelector('[data-timeline-kind="run"]')).toBeNull();
+  });
+  it('remounts the conversation log container when sessionId changes for instant bottom positioning', () => {
+    const { rerender } = render(<ConversationPanel {...props} sessionId="session-a" />);
+    const logA = screen.getByRole('log');
+    rerender(<ConversationPanel {...props} sessionId="session-b" />);
+    const logB = screen.getByRole('log');
+    expect(logB).not.toBe(logA);
+  });
+  it('deduplicates identical subject and requested in QuestionBatchCard and clears option when typing', () => {
+    const onSubmit = vi.fn();
+    const dupBatch: QuestionBatch = {
+      id: 'q-dup',
+      createdAtMessageId: 'm1',
+      gapIds: ['g1'],
+      items: [{
+        gapId: 'g1',
+        gapClass: 'fact',
+        subject: '目标读者与使用场景',
+        requested: '目标读者与使用场景',
+        why: '读者需要',
+        expected: 'free_text',
+        answerSlot: 'slot-g1',
+        options: [{ id: 'opt-1', label: '全校师生', choice: 'supply' }, { id: 'opt-2', label: '我补充', choice: 'supply' }],
+      }],
+      status: 'active',
+    };
+    render(<QuestionBatchCard batch={dupBatch} onSubmit={onSubmit} />);
+    expect(screen.getByText('目标读者与使用场景')).toBeInTheDocument();
+    expect(screen.queryByText('目标读者与使用场景：目标读者与使用场景')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '全校师生' }));
+    expect(screen.getByRole('button', { name: '全校师生' })).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.change(screen.getByRole('textbox', { name: '目标读者与使用场景' }), { target: { value: '新生家长' } });
+    expect(screen.getByRole('button', { name: '全校师生' })).toHaveAttribute('aria-pressed', 'false');
+    fireEvent.click(screen.getByRole('button', { name: '提交回答' }));
+    expect(onSubmit).toHaveBeenCalledWith({ batchId: 'q-dup', slots: [{ gapId: 'g1', value: '新生家长' }] });
+  });
+  it('embeds QuestionBatchCard directly inside AgentRunCard and collapses tool steps by default', () => {
+    const onSubmit = vi.fn();
+    const toolEvent = { tool: 'ask' as const, status: 'progress' as const, code: 'waiting_editor', changedIds: [], events: [], allowedNext: [], diagnostics: [] };
+    render(<AgentRunCard events={[toolEvent]} active={false} onStopAction={vi.fn()} activeBatch={batch} onQuestionSubmit={onSubmit} />);
+    expect(screen.getByRole('region', { name: '待回答的问题批次' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Agent · 等待用户/ })).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.change(screen.getByLabelText('出席人数'), { target: { value: '50 人' } });
+    fireEvent.click(screen.getByRole('button', { name: '提交回答' }));
+    expect(onSubmit).toHaveBeenCalledWith({ batchId: 'q-chat', slots: [{ gapId: 'g1', value: '50 人' }] });
+  });
+  it('maps tool codes to Chinese descriptions without exposing 技术详情 and renders streamingText', () => {
+    const timeline = [
+      { seq: 3, type: 'tool.end' as const, payload: { result: { tool: 'write', status: 'rejected', code: 'blocking_gaps' } } },
+    ];
+    render(<AgentRunCard events={[]} timeline={timeline} active={true} streamingText="正在整理信息…" onStopAction={vi.fn()} />);
+    expect(screen.getByText('正在整理信息…')).toBeInTheDocument();
+    expect(screen.getByText('缺少关键信息，转为追问')).toBeInTheDocument();
+    expect(screen.queryByText('技术详情')).not.toBeInTheDocument();
+    expect(screen.getByText('blocking_gaps')).toBeInTheDocument();
+  });
+  it('streams active text below the timeline without showing an empty 0-step AgentRunCard', () => {
+    const activeRun: RunHistoryEntry = {
+      runId: 'r-stream',
+      events: [],
+      report: { runId: 'r-stream', startedAt: new Date(2000).toISOString(), endedAt: '', outcome: 'needs_editor', modelCalls: [], agentDiagnostics: [] },
+      timeline: [
+        { seq: 1, type: 'text.delta', payload: { text: '你好，', status: 'streaming' } },
+        { seq: 2, type: 'text.delta', payload: { text: '有什么可以帮你？', status: 'streaming' } },
+      ],
+    };
+    const { container } = render(
+      <ConversationPanel
+        {...props}
+        loading={true}
+        messages={[{ role: 'user', content: '你好', timestamp: new Date(1000) }]}
+        runs={[activeRun]}
+      />
+    );
+    expect(container.querySelector('[data-timeline-kind="run"]')).toBeNull();
+    expect(screen.getByText('你好，有什么可以帮你？')).toBeInTheDocument();
+  });
+  it('shows active tool progress, style summary, and phase text for an in-flight tool.start', () => {
+    const timeline = [
+      { seq: 1, type: 'tool.start' as const, payload: { call: { id: 'c1', name: 'layout', arguments: '{"style":"华丽"}' } } },
+    ];
+    render(<AgentRunCard events={[]} timeline={timeline} active={true} onStopAction={vi.fn()} />);
+    expect(screen.getByText('正在排版 · 第 1 步')).toBeInTheDocument();
+    expect(screen.getByText('风格：华丽')).toBeInTheDocument();
+    expect(screen.getByText('解析文稿段落与标题层级…')).toBeInTheDocument();
+  });
+  it('renders partial edit count chip for an in-flight write tool with edits', () => {
+    const timeline = [
+      { seq: 1, type: 'tool.start' as const, payload: { call: { id: 'c-edit', name: 'write', arguments: '{"edits":[{"oldText":"a","newText":"b"},{"oldText":"c","newText":""}]}' } } },
+    ];
+    render(<AgentRunCard events={[]} timeline={timeline} active={true} onStopAction={vi.fn()} />);
+    expect(screen.getByText('局部修订 2 处')).toBeInTheDocument();
+  });
+  it('never renders a live timer or 进行中 on an inactive finished run even with an unended tool.start', () => {
+    const timeline = [
+      { seq: 1, type: 'tool.start' as const, payload: { call: { id: 'c1', name: 'review', arguments: '{}' } } },
+    ];
+    render(<AgentRunCard events={[]} timeline={timeline} active={false} onStopAction={vi.fn()} />);
+    expect(screen.queryByText('进行中')).not.toBeInTheDocument();
+    expect(screen.queryByText(/正在解析任务参数/)).not.toBeInTheDocument();
+  });
+  it('renders dedicated Chinese descriptions and chips for read, search, and deduplicated web_search steps', () => {
+    const timeline = [
+      {
+        seq: 1,
+        type: 'tool.end' as const,
+        payload: {
+          result: { tool: 'read', status: 'progress', code: 'source_loaded' },
+          payload: [{ documentId: 'doc-1', title: '岁月如歌 | 致敬荣休教师' }],
+        },
+      },
+      {
+        seq: 2,
+        type: 'tool.end' as const,
+        payload: {
+          result: { tool: 'read', status: 'no_progress', code: 'source_reused' },
+          payload: [{ documentId: 'doc-1', title: '岁月如歌 | 致敬荣休教师' }],
+        },
+      },
+      {
+        seq: 3,
+        type: 'tool.end' as const,
+        payload: {
+          result: { tool: 'search', status: 'progress', code: 'search_completed' },
+          payload: {
+            sources: [
+              { title: '第一篇范文' },
+              { title: '第二篇范文' },
+              { title: '第三篇范文' },
+              { title: '第四篇范文' },
+            ],
+          },
+        },
+      },
+      {
+        seq: 4,
+        type: 'tool.end' as const,
+        payload: {
+          result: { tool: 'web_search', status: 'progress', code: 'research_completed' },
+          payload: {
+            findings: [
+              { title: '主题核心立意与叙事脉络', snippet: 'a' },
+              { title: '主题核心立意与叙事脉络', snippet: 'b' },
+              { title: '典型场景与细节素材', snippet: 'c' },
+            ],
+          },
+        },
+      },
+    ];
+    const readEvents = [
+      { tool: 'read' as const, status: 'progress' as const, code: 'source_loaded', changedIds: [], events: [], allowedNext: [], diagnostics: [] },
+      { tool: 'read' as const, status: 'no_progress' as const, code: 'source_reused', changedIds: [], events: [], allowedNext: [], diagnostics: [] },
+    ];
+    render(<AgentRunCard events={readEvents} timeline={timeline} active={false} onStopAction={vi.fn()} />);
+    expect(screen.getByText('已提取文档重点段落并生成溯源凭证')).toBeInTheDocument();
+    expect(screen.getByText('已复用已读取的素材片段')).toBeInTheDocument();
+    expect(screen.queryByText('已完成步骤处理')).not.toBeInTheDocument();
+    expect(screen.queryByText('未执行')).not.toBeInTheDocument();
+    expect(screen.getAllByText('岁月如歌 | 致敬荣休教师')).toHaveLength(2);
+    expect(screen.getByText('第一篇范文')).toBeInTheDocument();
+    expect(screen.getByText('第二篇范文')).toBeInTheDocument();
+    expect(screen.getByText('第三篇范文')).toBeInTheDocument();
+    expect(screen.queryByText('第四篇范文')).not.toBeInTheDocument();
+    expect(screen.getAllByText('主题核心立意与叙事脉络')).toHaveLength(1);
+    expect(screen.getByText('典型场景与细节素材')).toBeInTheDocument();
+  });
+  it('renders context-aware TransitionThinkingStep and transition header badge during inter-step gaps when active', () => {
+    const timeline = [
+      { seq: 1, type: 'tool.start' as const, payload: { call: { id: 'c-search', name: 'search', arguments: '{"query":"大雪"}' }, startedAt: Date.now() - 1500 } },
+      { seq: 2, type: 'tool.end' as const, payload: { call: { id: 'c-search', name: 'search', arguments: '{"query":"大雪"}' }, result: { tool: 'search', status: 'progress', code: 'search_completed' }, endedAt: Date.now() - 200 } },
+    ];
+    const { rerender } = render(<AgentRunCard events={[]} timeline={timeline} active={true} onStopAction={vi.fn()} />);
+    expect(screen.getByText('思考与衔接 · 已完成 1 步')).toBeInTheDocument();
+    expect(screen.getByText('衔接下一步')).toBeInTheDocument();
+    expect(screen.getByText('思考中')).toBeInTheDocument();
+    expect(screen.getByText('正在研读学部范文文风与结构范式，构思正文框架…')).toBeInTheDocument();
+
+    rerender(<AgentRunCard events={[]} timeline={timeline} active={false} onStopAction={vi.fn()} />);
+    expect(screen.queryByText('衔接下一步')).not.toBeInTheDocument();
+
+    const endedTimeline = [
+      ...timeline,
+      { seq: 3, type: 'run.end' as const, payload: { reason: 'ready' } },
+    ];
+    rerender(<AgentRunCard events={[]} timeline={endedTimeline} active={true} onStopAction={vi.fn()} />);
+    expect(screen.queryByText('衔接下一步')).not.toBeInTheDocument();
+  });
+  it('renders live section subheading chip alongside character count when write tool is streaming', () => {
+    const timeline = [
+      {
+        seq: 1,
+        type: 'tool.start' as const,
+        payload: {
+          call: {
+            id: 'c-write',
+            name: 'write',
+            arguments: '{"title":"节气 | 大雪","bodyMarkdown":"## 热饮相伴\\n冬日图书馆里的暖意',
+          },
+          startedAt: Date.now(),
+        },
+      },
+    ];
+    render(<AgentRunCard events={[]} timeline={timeline} active={true} onStopAction={vi.fn()} />);
+    expect(screen.getByText('章节：热饮相伴')).toBeInTheDocument();
+    expect(screen.getByText(/已生成 \d+ 字/)).toBeInTheDocument();
+  });
+  it('SessionNav shows running spinner without delete when running, blue dot when completed, and no status badge when idle', () => {
+    const now = Date.now();
+    render(
+      <SessionNav
+        sessions={[
+          { id: 's-run', title: '进行中会话', updatedAt: now, status: 'running' },
+          { id: 's-done', title: '已完成会话', updatedAt: now, status: 'completed' },
+          { id: 's-idle', title: '已读会话', updatedAt: now, status: 'idle' },
+        ]}
+        currentId="s-run"
+        onNew={vi.fn()}
+        onLoad={vi.fn()}
+        onDelete={vi.fn()}
+      />
+    );
+    expect(screen.getAllByTestId('session-running-indicator')).toHaveLength(1);
+    expect(screen.queryByRole('button', { name: '删除会话 进行中会话' })).toBeNull();
+    expect(screen.getAllByTestId('session-completed-dot')).toHaveLength(1);
+    const deleteBtn = screen.getByRole('button', { name: '删除会话 已完成会话' });
+    expect(deleteBtn.className).toContain('opacity-0');
+    expect(screen.getByRole('button', { name: '删除会话 已读会话' }).className).toContain('opacity-0');
   });
 });

@@ -62,6 +62,16 @@ function getElementStyle(element: string, theme: Theme): string {
   return buildStyleString(style, theme);
 }
 
+function formatInlineMarkdown(escapedText: string, theme: Theme): string {
+  const strongStyle = getElementStyle('strong', theme);
+  const emStyle = getElementStyle('em', theme);
+  const codeStyle = getElementStyle('code', theme);
+  return escapedText
+    .replace(/\*\*([^*\n]+?)\*\*/g, (_, inner) => strongStyle ? `<strong style="${strongStyle}">${inner}</strong>` : `<strong>${inner}</strong>`)
+    .replace(/\*([^*\n]+?)\*/g, (_, inner) => emStyle ? `<em style="${emStyle}">${inner}</em>` : `<em>${inner}</em>`)
+    .replace(/`([^`\n]+?)`/g, (_, inner) => codeStyle ? `<code style="${codeStyle}">${inner}</code>` : `<code>${inner}</code>`);
+}
+
 /**
  * Build HTML article from markdown-style paragraphs.
  *
@@ -98,19 +108,19 @@ export function buildHtmlArticle(
 
     // Parse markdown-style elements
     if (trimmed.startsWith('## ')) {
-      const content = escapeHtml(trimmed.slice(3));
+      const content = formatInlineMarkdown(escapeHtml(trimmed.slice(3)), theme);
       const style = getElementStyle('h2', theme);
       bodyParts.push(`<h2 style="${style}">${content}</h2>`);
     } else if (trimmed.startsWith('# ')) {
-      const content = escapeHtml(trimmed.slice(2));
+      const content = formatInlineMarkdown(escapeHtml(trimmed.slice(2)), theme);
       const style = getElementStyle('h1', theme);
       bodyParts.push(`<h1 style="${style}">${content}</h1>`);
     } else if (trimmed.startsWith('### ')) {
-      const content = escapeHtml(trimmed.slice(4));
+      const content = formatInlineMarkdown(escapeHtml(trimmed.slice(4)), theme);
       const style = getElementStyle('h3', theme);
       bodyParts.push(`<h3 style="${style}">${content}</h3>`);
     } else if (trimmed.startsWith('#### ')) {
-      const content = escapeHtml(trimmed.slice(5));
+      const content = formatInlineMarkdown(escapeHtml(trimmed.slice(5)), theme);
       const style = getElementStyle('h4', theme);
       bodyParts.push(`<h4 style="${style}">${content}</h4>`);
     } else if (trimmed.startsWith('【此处配图')) {
@@ -122,28 +132,22 @@ export function buildHtmlArticle(
       );
     } else if (trimmed.startsWith('- ') || trimmed.startsWith('* ')) {
       // List item (simplified - wraps each in li, should be in ul)
-      const content = escapeHtml(trimmed.slice(2));
+      const content = formatInlineMarkdown(escapeHtml(trimmed.slice(2)), theme);
       const liStyle = getElementStyle('li', theme);
       bodyParts.push(`<li style="${liStyle}">${content}</li>`);
     } else if (/^\d+\.\s/.test(trimmed)) {
       // Numbered list item
-      const content = escapeHtml(trimmed.replace(/^\d+\.\s/, ''));
+      const content = formatInlineMarkdown(escapeHtml(trimmed.replace(/^\d+\.\s/, '')), theme);
       const style = getElementStyle('li', theme);
       bodyParts.push(`<li style="${style}">${content}</li>`);
     } else if (trimmed.startsWith('> ')) {
       // Blockquote line
-      const content = escapeHtml(trimmed.slice(2));
+      const content = formatInlineMarkdown(escapeHtml(trimmed.slice(2)), theme);
       const style = getElementStyle('blockquote', theme);
       bodyParts.push(`<blockquote style="${style}">${content}</blockquote>`);
     } else {
       // Regular paragraph
-      // Apply basic text formatting (bold, italic)
-      let content = escapeHtml(trimmed);
-      content = content
-        .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
-        .replace(/\*(.+?)\*/g, '<em>$1</em>')
-        .replace(/`(.+?)`/g, '<code>$1</code>');
-
+      const content = formatInlineMarkdown(escapeHtml(trimmed), theme);
       const style = getElementStyle('p', theme);
       bodyParts.push(`<p style="${style}">${content}</p>`);
     }

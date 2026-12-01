@@ -26,7 +26,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   imapAuthCode: '',
   imapPollInterval: 5,
   pricingJson: '',
-  agentRuntime: 'legacy',
+  agentRuntime: 'loop',
 };
 
 export async function loadSettings(): Promise<AppSettings> {
@@ -64,7 +64,7 @@ export async function loadSettings(): Promise<AppSettings> {
     imapAuthCode: map.get('imapAuthCode') ?? DEFAULT_SETTINGS.imapAuthCode,
     imapPollInterval: Number.isNaN(imapPollInterval) ? DEFAULT_SETTINGS.imapPollInterval : imapPollInterval,
     pricingJson: map.get('pricingJson') ?? '',
-    agentRuntime: map.get('agentRuntime') === 'loop' ? 'loop' : 'legacy',
+    agentRuntime: map.get('agentRuntime') === 'legacy' ? 'legacy' : 'loop',
   };
 }
 
@@ -80,7 +80,7 @@ export async function saveSettings(settings: AppSettings): Promise<void> {
     ['imapAuthCode', settings.imapAuthCode ?? ''],
     ['imapPollInterval', String(settings.imapPollInterval ?? 5)],
     ['pricingJson', settings.pricingJson ?? ''],
-    ['agentRuntime', settings.agentRuntime ?? 'legacy'],
+    ['agentRuntime', settings.agentRuntime ?? 'loop'],
   ];
   for (const [key, value] of entries) {
     await db.execute(
@@ -89,7 +89,7 @@ export async function saveSettings(settings: AppSettings): Promise<void> {
       { table: 'settings', ids: [key], deleted: false },
     );
   }
-  setAgentRuntimeMode(settings.agentRuntime ?? 'legacy');
+  setAgentRuntimeMode(settings.agentRuntime ?? 'loop');
 }
 
 export async function saveAgentRuntimeMode(mode: AgentRuntimeMode): Promise<void> {

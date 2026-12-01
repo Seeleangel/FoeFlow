@@ -59,7 +59,8 @@ describe('offline outbox synchronization', () => {
     vi.stubGlobal('fetch', vi.fn(async (_url, options) => {
       if (options?.method === 'POST') {
         const body = JSON.parse(String(options.body));
-        return new Response(JSON.stringify({ batchId: body.batchId, changes: body.changes.map((change: { table: string; id: string; data: Record<string, unknown>; deleted: boolean }, index: number) => ({ table: change.table, id: change.id, rev: 1, cursor: index + 1, data: change.data, deleted: change.deleted })), conflicts: [], copies: [], cursor: body.changes.length }));
+        expect(body.batchId).toMatch(/^batch-[0-9a-f]{8}$/);
+        return new Response(JSON.stringify({ batchId: body.batchId, changes: body.changes.map((change: { table: string; id: string; data: Record<string, unknown>; deleted: boolean }, index: number) => ({ table: change.table, id: change.id, rev: 1, cursor: index + 1, data: { ...change.data, unknown_future_col: 'ignored' }, deleted: change.deleted })), conflicts: [], copies: [], cursor: body.changes.length }));
       }
       return new Response(JSON.stringify({ changes: [], cursor: 0, hasMore: false }));
     }));

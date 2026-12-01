@@ -52,6 +52,7 @@ export function resolveFacts(s: EditorialSession): FactResolution {
   const aligned = alignFactScopes({ ...s, scopes }); diagnostics.push(...aligned.diagnostics);
   const claims: FactClaim[] = [], seen = new Set<string>();
   for (const raw of s.claims) {
+    if (raw.id.startsWith('claim-research-')) continue;
     owner='facts:claims:'+raw.id;
     if (!FactClaimSchema.is(raw) || seen.has(raw.id)) { report('invalid_claim', 'Malformed or duplicate fact identity.'); continue; }
     seen.add(raw.id); const claim = structuredClone(raw);

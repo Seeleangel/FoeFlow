@@ -12,8 +12,8 @@ export type ConversationProps = ComponentProps<typeof StickToBottom>;
 export const Conversation = ({ className, ...props }: ConversationProps) => (
   <StickToBottom
     className={cn("relative flex-1 overflow-y-hidden", className)}
-    initial="auto"
-    resize="auto"
+    initial="instant"
+    resize="instant"
     role="log"
     {...props}
   />
@@ -77,7 +77,7 @@ export const ConversationScrollButton = ({
   const { isAtBottom, scrollToBottom } = useStickToBottomContext();
 
   const handleScrollToBottom = useCallback(() => {
-    scrollToBottom("auto");
+    scrollToBottom("instant");
   }, [scrollToBottom]);
 
   return (

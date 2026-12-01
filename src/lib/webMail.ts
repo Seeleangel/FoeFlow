@@ -1,5 +1,5 @@
-import { publicAsset } from './platform';
-import { currentWebWorkspace, reloadForSessionChange } from './webWorkspace';
+import { publicAsset } from '@/lib/platform';
+import { currentWebWorkspace, reloadForSessionChange } from '@/lib/webWorkspace';
 
 export interface MailSession {
   username: string | null;
@@ -42,6 +42,39 @@ const previewImageTypes = new Set(['image/jpeg', 'image/png', 'image/gif', 'imag
 
 export const formatMailDate = (iso: string) => mailDate.format(new Date(iso));
 export const canPreviewMailAttachment = (attachment: MailAttachment) => previewImageTypes.has(attachment.type);
+
+export function parseMailSender(raw: string): { name: string; email: string | null; initial: string } {
+  const trimmed = raw.trim();
+  const angleMatch = trimmed.match(/^(.*?)<([^<>]+)>$/);
+  let name = trimmed.replace(/^["'“”‘’]+|["'“”‘’]+$/g, '').trim();
+  let email: string | null = null;
+  if (angleMatch) {
+    const rawName = angleMatch[1].trim().replace(/^["'“”‘’]+|["'“”‘’]+$/g, '').trim();
+    const rawEmail = angleMatch[2].trim();
+    email = rawEmail || null;
+    name = rawName || rawEmail;
+  }
+  const initialMatch = name.match(/[\p{Script=Han}A-Za-z0-9]/u);
+  const initial = initialMatch ? initialMatch[0].toUpperCase() : '信';
+  return { name, email, initial };
+}
+
+export function extractMailPlainText(detail?: MailDetail): string {
+  const content = detail?.body?.content;
+  if (!content) return '';
+  if (detail.body?.format === 'text') return content.trim();
+  const doc = new DOMParser().parseFromString(content, 'text/html');
+  for (const el of doc.querySelectorAll('script, style')) el.remove();
+  for (const br of doc.querySelectorAll('br')) br.replaceWith('\n');
+  for (const block of doc.querySelectorAll('p, div, li, h1, h2, h3, h4, blockquote, pre, tr')) {
+    block.append('\n\n');
+  }
+  return (doc.body.textContent ?? '')
+    .replace(/\r\n/g, '\n')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
 
 const messages: Record<string, string> = {
   invalid_login: '用户名使用 3–32 位字母、数字、下划线或连字符，密码至少 12 位。',

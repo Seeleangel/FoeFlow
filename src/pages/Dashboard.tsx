@@ -25,7 +25,7 @@ export default function Dashboard({ onNavigate, onAuditOnly }: DashboardProps) {
 
   const typedGreeting = useTypewriter(scene.greeting, { speedMs: 75 });
 
-  /* 加载用户数据生成待办 */
+  /* 加载用户数据生成待办提示 */
   useEffect(() => {
     const t = setTimeout(() => setMounted(true), 80);
     return () => clearTimeout(t);
@@ -41,7 +41,7 @@ export default function Dashboard({ onNavigate, onAuditOnly }: DashboardProps) {
         className={`absolute top-[12%] left-[8%] text-stone-300 transition-all duration-[1200ms] ease-out ${
           mounted ? 'opacity-100 translate-y-0' : 'opacity-0 -translate-y-4'
         }`}
-        style={{ transitionDelay: '300ms', animation: mounted ? 'float 7s ease-in-out infinite' : 'none', animationDelay: '0s' }}
+        style={{ transitionDelay: '300ms', animation: mounted ? 'float 7s ease-in-out 0s infinite' : 'none' }}
       >
         <SketchStar className="w-16 h-16 lg:w-20 lg:h-20 rotate-[-8deg]" />
       </div>
@@ -50,7 +50,7 @@ export default function Dashboard({ onNavigate, onAuditOnly }: DashboardProps) {
         className={`absolute top-[18%] right-[10%] text-stone-300 transition-all duration-[1200ms] ease-out ${
           mounted ? 'opacity-100 translate-y-0' : 'opacity-0 -translate-y-4'
         }`}
-        style={{ transitionDelay: '450ms', animation: mounted ? 'float-reverse 6s ease-in-out infinite' : 'none', animationDelay: '1s' }}
+        style={{ transitionDelay: '450ms', animation: mounted ? 'float-reverse 6s ease-in-out 1s infinite' : 'none' }}
       >
         <SketchDots className="w-14 h-14" />
       </div>
@@ -59,7 +59,7 @@ export default function Dashboard({ onNavigate, onAuditOnly }: DashboardProps) {
         className={`absolute bottom-[22%] left-[12%] text-stone-300 transition-all duration-[1200ms] ease-out ${
           mounted ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-4'
         }`}
-        style={{ transitionDelay: '500ms', animation: mounted ? 'float 8s ease-in-out infinite' : 'none', animationDelay: '2s' }}
+        style={{ transitionDelay: '500ms', animation: mounted ? 'float 8s ease-in-out 2s infinite' : 'none' }}
       >
         <SketchEllipse className="w-28 h-14 lg:w-36 lg:h-18 rotate-[6deg]" />
       </div>
@@ -68,7 +68,7 @@ export default function Dashboard({ onNavigate, onAuditOnly }: DashboardProps) {
         className={`absolute bottom-[16%] right-[14%] text-stone-300 transition-all duration-[1200ms] ease-out ${
           mounted ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-4'
         }`}
-        style={{ transitionDelay: '600ms', animation: mounted ? 'float-reverse 5.5s ease-in-out infinite' : 'none', animationDelay: '0.5s' }}
+        style={{ transitionDelay: '600ms', animation: mounted ? 'float-reverse 5.5s ease-in-out 0.5s infinite' : 'none' }}
       >
         <SketchWiggle className="w-20 h-7 lg:w-28 lg:h-10 rotate-[3deg]" />
       </div>
@@ -77,7 +77,7 @@ export default function Dashboard({ onNavigate, onAuditOnly }: DashboardProps) {
         className={`absolute top-[40%] right-[6%] text-stone-200 transition-all duration-[1200ms] ease-out ${
           mounted ? 'opacity-100' : 'opacity-0'
         }`}
-        style={{ transitionDelay: '700ms', animation: mounted ? 'float 9s ease-in-out infinite' : 'none', animationDelay: '3s' }}
+        style={{ transitionDelay: '700ms', animation: mounted ? 'float 9s ease-in-out 3s infinite' : 'none' }}
       >
         <svg viewBox="0 0 80 80" className="w-10 h-10 lg:w-12 lg:h-12" fill="none" stroke="currentColor" strokeWidth="1" strokeLinecap="round" aria-hidden="true">
           <path d="M40 8 L44 32 L68 32 L48 48 L56 72 L40 56 L24 72 L32 48 L12 32 L36 32 Z" />
@@ -132,7 +132,7 @@ export default function Dashboard({ onNavigate, onAuditOnly }: DashboardProps) {
 
         {/* 时间提示语（打字机效果） */}
         <p
-          className={`text-sm text-stone-400 font-light h-6 mb-6 transition-all duration-700 ${
+          className={`text-sm text-stone-400 font-light h-6 mb-2 transition-all duration-700 ${
             mounted ? 'opacity-100' : 'opacity-0'
           }`}
           style={{ transitionDelay: '480ms' }}
@@ -140,21 +140,6 @@ export default function Dashboard({ onNavigate, onAuditOnly }: DashboardProps) {
           {typedGreeting}
           <span className="inline-block w-0.5 h-4 bg-stone-400/60 ml-0.5 animate-blink align-middle" />
         </p>
-
-        {/* ── 黑板待办 ── */}
-        <div
-          className={`transition-all duration-700 ${
-            mounted ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-4'
-          }`}
-          style={{ transitionDelay: '600ms' }}
-        >
-          {(
-            <div className="mt-6 border-y border-stone-200 py-4 text-sm leading-6 text-stone-600">
-              <p>写作、审核、排版与稿件管理</p>
-              <p className="mt-1">稿件保存在此浏览器。模型服务由后端统一提供，无需填写密钥。</p>
-            </div>
-          )}
-        </div>
       </div>
 
       {/* ── 底部快捷入口（教室物品） ── */}

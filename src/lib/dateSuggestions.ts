@@ -1,96 +1,102 @@
 import { callAI } from './ai';
 
-interface DateEvent {
+export interface TopicSuggestion {
+  tag: string;
+  dateLabel: string;
+  prompt: string;
+}
+
+interface CalendarEvent {
   month: number;
   day: number;
-  name: string;
-  suggestion: string;
+  tag: string;
+  prompt: string;
 }
 
-const EVENTS: DateEvent[] = [
-  { month: 1, day: 1, name: '元旦', suggestion: '请帮我生成一篇元旦新年祝福的推文' },
-  { month: 3, day: 8, name: '妇女节', suggestion: '我想写一篇关于三八妇女节致敬女性教师的推文' },
-  { month: 3, day: 12, name: '植树节', suggestion: '请帮我生成一篇植树节环保主题的活动推文' },
-  { month: 4, day: 23, name: '世界读书日', suggestion: '我想写一篇世界读书日阅读分享活动的推文' },
-  { month: 5, day: 1, name: '劳动节', suggestion: '请帮我生成一篇五一劳动节致敬劳动者的推文' },
-  { month: 5, day: 4, name: '五四青年节', suggestion: '请帮我生成一篇五四青年节弘扬青春风采的推文' },
-  { month: 6, day: 1, name: '儿童节', suggestion: '我想写一篇六一儿童节与教育学相关的推文' },
-  { month: 9, day: 10, name: '教师节', suggestion: '请帮我生成一篇教师节感恩老师的推文' },
-  { month: 10, day: 1, name: '国庆节', suggestion: '我想写一篇国庆节爱国主义教育的推文' },
+const CALENDAR_EVENTS: CalendarEvent[] = [
+  { month: 1, day: 1, tag: '元旦 · 节日', prompt: '请帮我生成一篇教育学部元旦新年祝福与校园展望的推文' },
+  { month: 1, day: 5, tag: '小寒 · 节气', prompt: '小寒节气将至，想写一篇丽娃河畔期末温书与校园冬日食光推文' },
+  { month: 1, day: 20, tag: '大寒 · 节气', prompt: '围绕大寒节气与寒假社会实践，写一篇教育学子寒假留校与旅途叮咛推文' },
+  { month: 2, day: 4, tag: '立春 · 节气', prompt: '立春时节万物复苏，想写一篇丽娃河畔校园寻春与新岁寄语的推文' },
+  { month: 2, day: 19, tag: '雨水 · 节气', prompt: '结合雨水节气与春季开学，写一篇教育学部新学期返校迎新推文' },
+  { month: 3, day: 5, tag: '惊蛰 · 节气', prompt: '惊蛰春雷始鸣，我想写一篇春季晨读与校园早春风物的推文' },
+  { month: 3, day: 8, tag: '妇女节 · 节日', prompt: '我想写一篇关于三八妇女节致敬教育学部女性教师与女同学的推文' },
+  { month: 3, day: 12, tag: '植树节 · 节日', prompt: '请帮我生成一篇植树节“树木树人”绿色校园主题团日活动推文' },
+  { month: 3, day: 20, tag: '春分 · 节气', prompt: '春分昼夜均长，想写一篇春季校园赏花与教育经典春日读书会推文' },
+  { month: 4, day: 4, tag: '清明 · 节气', prompt: '围绕清明节气与教育文脉，写一篇缅怀刘佛年等教育先贤与踏青思远的推文' },
+  { month: 4, day: 20, tag: '谷雨 · 节气', prompt: '谷雨春光晓，想写一篇暮春校园书香与“佛年教育学讲坛”学术沙龙推文' },
+  { month: 4, day: 23, tag: '读书日 · 节日', prompt: '我想写一篇世界读书日教育学部师生共读教育经典分享活动的推文' },
+  { month: 5, day: 1, tag: '劳动节 · 节日', prompt: '请帮我生成一篇五一劳动节致敬校园后勤与以劳育人实践者的推文' },
+  { month: 5, day: 4, tag: '青年节 · 节日', prompt: '请帮我生成一篇五四青年节弘扬教育学子青春风采与团校担当的推文' },
+  { month: 5, day: 5, tag: '立夏 · 节气', prompt: '立夏万物繁茂，想写一篇初夏校园趣味运动会与活力日常的推文' },
+  { month: 5, day: 21, tag: '小满 · 节气', prompt: '小满未满万物可期，想写一篇勉励教育学部学子潜心治学的节气推文' },
+  { month: 6, day: 1, tag: '儿童节 · 节日', prompt: '我想写一篇六一儿童节与学前教育、特殊教育初心相关的推文' },
+  { month: 6, day: 5, tag: '芒种 · 节气', prompt: '芒种忙有所得，结合高考送考与毕业季写一篇耕耘与收获的推文' },
+  { month: 6, day: 15, tag: '毕业季 · 校园', prompt: '毕业季到了，想写一篇教育学部欢送毕业生奔赴教育一线与致谢师恩的寄语推文' },
+  { month: 6, day: 21, tag: '夏至 · 节气', prompt: '夏至白昼最长，想写一篇记录丽娃河光影与毕业骊歌的推文' },
+  { month: 7, day: 7, tag: '小暑 · 节气', prompt: '小暑开启盛夏，想写一篇教育学部暑期社会实践与数字支教出征推文' },
+  { month: 7, day: 22, tag: '大暑 · 节气', prompt: '大暑时节夏木阴阴，想写一篇暑期留校科研与“五个一百”研学纪实的推文' },
+  { month: 8, day: 7, tag: '立秋 · 节气', prompt: '立秋暑去凉来，想写一篇暑期支教实践总结与秋日教育书单分享推文' },
+  { month: 8, day: 23, tag: '处暑 · 节气', prompt: '处暑秋意渐显，想写一篇教育学部开学季迎新准备与新生指南推文' },
+  { month: 9, day: 1, tag: '开学季 · 校园', prompt: '新学期开始了，请帮我写一篇教育学部秋季开学季迎新与新篇寄语推文' },
+  { month: 9, day: 7, tag: '白露 · 节气', prompt: '白露秋风夜，想写一篇初秋校园漫步与新学期开学寄语推文' },
+  { month: 9, day: 10, tag: '教师节 · 节日', prompt: '请帮我生成一篇教师节感恩老师春风化雨、弘扬教育家精神的推文' },
+  { month: 9, day: 23, tag: '秋分 · 节气', prompt: '秋分秋色平分，想写一篇校园秋日银杏与教育学部社团招新的推文' },
+  { month: 10, day: 1, tag: '国庆节 · 节日', prompt: '我想写一篇国庆节“教育强国，E路有我”家国情怀与红色走读的推文' },
+  { month: 10, day: 8, tag: '寒露 · 节气', prompt: '寒露秋深露重，想写一篇文科大楼与图书馆秋夜研读的暖心推文' },
+  { month: 10, day: 23, tag: '霜降 · 节气', prompt: '霜降枫叶初丹，想写一篇深秋校园摄影与“影子校长”研修纪实推文' },
+  { month: 11, day: 7, tag: '立冬 · 节气', prompt: '立冬万物收藏，想写一篇立冬校园暖心美食与期中共勉推文' },
+  { month: 11, day: 22, tag: '小雪 · 节气', prompt: '以校园取暖日记为主题，写一篇小雪节气的暖心推文' },
+  { month: 11, day: 27, tag: '感恩季 · 节日', prompt: '结合十一月感恩季，写一篇致敬校园幕后守护者与同窗情谊的推文' },
+  { month: 12, day: 7, tag: '大雪 · 节气', prompt: '大雪节气将至，想写一篇冬日图书馆备考与热饮相伴的节气推文' },
+  { month: 12, day: 21, tag: '冬至 · 节气', prompt: '冬至大如年，想写一篇校园食堂冬至包饺子与团圆暖意的推文' },
 ];
 
-function dayOfYear(date: Date): number {
-  const start = new Date(date.getFullYear(), 0, 0);
-  const diff = date.getTime() - start.getTime();
-  return Math.floor(diff / (1000 * 60 * 60 * 24));
+const MS_PER_DAY = 1000 * 60 * 60 * 24;
+
+function signedDayDiff(now: Date, event: CalendarEvent): number {
+  const todayUtc = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+  const y = now.getFullYear();
+  let best = Infinity;
+  for (const year of [y - 1, y, y + 1]) {
+    const targetUtc = Date.UTC(year, event.month - 1, event.day);
+    const diff = Math.round((targetUtc - todayUtc) / MS_PER_DAY);
+    if (Math.abs(diff) < Math.abs(best)) {
+      best = diff;
+    }
+  }
+  return best;
 }
 
-function isUpcomingEvent(date: Date, event: DateEvent, windowDays: number): boolean {
-  const eventDate = new Date(date.getFullYear(), event.month - 1, event.day);
-  const diff = dayOfYear(eventDate) - dayOfYear(date);
-  return diff >= 0 && diff <= windowDays;
+function proximityBucket(diff: number): [number, number] {
+  if (diff === 0) return [0, 0];
+  if (diff >= 1 && diff <= 14) return [1, diff];
+  if (diff >= -3 && diff <= -1) return [2, Math.abs(diff)];
+  if (diff >= 15 && diff <= 18) return [3, diff];
+  if (diff > 18) return [4, diff];
+  return [5, 366 + diff];
 }
 
-function getUpcomingEvents(date: Date, windowDays = 14): DateEvent[] {
-  return EVENTS.filter((e) => isUpcomingEvent(date, e, windowDays));
-}
+export function getSmartTopicSuggestions(date?: Date): TopicSuggestion[] {
+  const now = date ?? new Date();
+  const ranked = CALENDAR_EVENTS.map(event => {
+    const diff = signedDayDiff(now, event);
+    const [bucket, distance] = proximityBucket(diff);
+    return { event, diff, bucket, distance };
+  }).sort((a, b) => a.bucket - b.bucket || a.distance - b.distance);
 
-function getSeasonalSuggestions(month: number): string[] {
-  const seasonal: Record<number, string[]> = {
-    1: ['寒假社会实践分享', '新年读书计划启动'],
-    2: ['春季开学第一课', '新学期学习计划'],
-    3: ['春季校园赏花活动', '春日读书会招募'],
-    4: ['清明传统文化活动', '春季学术沙龙'],
-    5: ['春季运动会报道', '校园心理健康月活动'],
-    6: ['毕业季致谢师恩', '毕业典礼预热推文'],
-    7: ['暑期社会实践', '夏令营活动招募'],
-    8: ['暑期研学活动', '开学季迎新准备'],
-    9: ['秋季开学典礼', '新学期社团招新'],
-    10: ['秋季运动会', '重阳节敬老活动'],
-    11: ['期中学习分享', '秋季读书心得'],
-    12: ['年终总结回顾', '考研加油祝福'],
-  };
-  return seasonal[month] || ['学术论坛讲座预告', '读书分享会活动'];
+  return ranked
+    .slice(0, 3)
+    .sort((a, b) => a.diff - b.diff)
+    .map(({ event }) => ({
+      tag: event.tag,
+      dateLabel: `${event.month}月${event.day}日`,
+      prompt: event.prompt,
+    }));
 }
 
 export function getDateBasedSuggestions(date?: Date): string[] {
-  const now = date ?? new Date();
-  const month = now.getMonth() + 1;
-
-  const upcomingEvents = getUpcomingEvents(now);
-  const seasonal = getSeasonalSuggestions(month);
-
-  const suggestions: string[] = [];
-
-  for (const event of upcomingEvents.slice(0, 2)) {
-    suggestions.push(event.suggestion);
-  }
-
-  if (month === 2 || month === 3) {
-    suggestions.push('我们学院春季学期开学，需要一篇迎新推文');
-  } else if (month === 6) {
-    suggestions.push('毕业季到了，想写一篇毕业生寄语推文');
-  } else if (month === 9) {
-    suggestions.push('新学期开始了，请帮我写一篇开学季推文');
-  } else if (month === 12 || month === 1) {
-    suggestions.push('年末将至，想写一篇年度回顾总结推文');
-  }
-
-  for (const s of seasonal) {
-    if (suggestions.length >= 3) break;
-    const full = s.includes('推文') || s.includes('文章')
-      ? `我想写一篇关于${s}`
-      : `我想写一篇关于${s}的推文`;
-    if (!suggestions.includes(full)) {
-      suggestions.push(full);
-    }
-  }
-
-  if (suggestions.length < 3) {
-    suggestions.push('我们学院要举办学术论坛，需要一篇预热推文');
-  }
-
-  return suggestions.slice(0, 3);
+  return getSmartTopicSuggestions(date).map(item => item.prompt);
 }
 
 // ── AI-powered suggestions (module-level singleton cache) ──

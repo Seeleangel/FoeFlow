@@ -1,12 +1,12 @@
 import { callAI, type AIMessage } from './ai';
 import { prepareAgentContext } from './agentRuntime';
-import { createEditorialSession, hashText, type EditorialSession, type EditorialOutcome, type RunBudget } from './editorialTypes';
+import { createEditorialSession, hashText, type EditorialHandoff, type EditorialSession, type EditorialOutcome, type RunBudget } from './editorialTypes';
 import { runEditorialController, type ControllerOptions, type EditorialModelPort } from './editorialController';
 import { EDITORIAL_STAGE_PROMPTS } from './editorialPrompts';
 import { formatQuestion } from './editorialGaps';
 import { projectPublicArtifact, publicTextKey, parseDraftArtifact } from './editorialDocument';
 import type { SourcePort } from './editorialSources';
-export interface EditorialHandoff { status: 'pending' | 'confirmed'; notes: string[]; sources: string[] }
+export type { EditorialHandoff } from './editorialTypes';
 export type EditorialResult =
   | { type: 'question'; text: string; outcome?: EditorialOutcome }
   | { type: 'draft'; title: string; text: string; html: string; handoff: EditorialHandoff; outcome?: EditorialOutcome };

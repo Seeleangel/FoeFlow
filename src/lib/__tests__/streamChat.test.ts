@@ -75,4 +75,14 @@ describe('streamChat SSE adapter', () => {
     expect(result.interrupted).toBe('invalid_tool_arguments');
     expect(result.toolCalls[0].status).toBe('invalid'); expect(executeTool).not.toHaveBeenCalled();
   });
+
+  it('includes model and omits tools/tool_choice when tools are absent', async () => {
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => response(['data: {"choices":[{"delta":{"content":"ok"}}]}\n\n', 'data: [DONE]\n\n']));
+    const result = await streamChat({ model: 'qwen-test', messages, tool_choice: 'auto', stream: true, fetchImpl: fetchMock as unknown as typeof fetch }, new AbortController().signal);
+    const body = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body));
+    expect(body.model).toBe('qwen-test');
+    expect('tools' in body).toBe(false);
+    expect('tool_choice' in body).toBe(false);
+    expect(result.modelName).toBe('qwen-test');
+  });
 });

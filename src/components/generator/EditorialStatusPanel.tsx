@@ -25,11 +25,13 @@ const DEFAULT_DIAGNOSTIC_COPY = { title: 'Agent 诊断待处理', detail: 'Agent
 
 export function editorialCheckCount(s: EditorialSession): number {
   const notes = new Set([...(s.editorialNotes ?? []), ...(s.candidate?.editorialNotes ?? []), ...(s.review?.notes ?? [])].map(note => note.text)).size;
-  const gaps = [...new Map([...s.gaps, ...deriveGaps(s)].map(gap => [gap.id, gap])).values()]
-    .filter(gap => gap.gapClass !== 'internal' && gap.state !== 'resolved' && gap.state !== 'waived').length;
+  const allGaps = [...new Map([...s.gaps, ...deriveGaps(s)].map(gap => [gap.id, gap])).values()];
+  const askableGaps = allGaps.filter(gap => gap.state !== 'resolved' && gap.state !== 'waived' && gap.askable !== false && (gap.gapClass === undefined || gap.gapClass === 'fact' || gap.gapClass === 'authorization')).length;
+  const unmetConstraints = allGaps.filter(gap => gap.gapClass === 'constraint' && (gap.state === 'unmet' || gap.state === 'blocked_by_constraint')).length;
+  const decisions = (s.gapDecisions ?? []).filter(decision => decision.kind === 'defer' || decision.kind === 'deny' || decision.kind === 'omit' || decision.kind === 'proceed').length;
   const failure = deriveFailureView(s);
   const human = s.task.criteria.filter(criterion => criterion.verification === 'human' && !s.humanVerifications.some(verification => verification.criterionId === criterion.id && verification.status === 'pass')).length;
-  return (s.gate?.blockers.length ?? 0) + notes + gaps + (s.gapDecisions?.length ?? 0) + (failure.stop ? 1 : 0) + failure.diagnostics.length + (s.candidate?.assets.length ?? 0) + s.task.sourceWaivers.length + human;
+  return (s.gate?.blockers.length ?? 0) + notes + askableGaps + unmetConstraints + decisions + (failure.stop ? 1 : 0) + failure.diagnostics.length + (s.candidate?.assets.length ?? 0) + s.task.sourceWaivers.length + human;
 }
 
 export function EditorialStatusPanel({ session: s, onWaiveSource, onVerify, onSelectOutput, onResolveDiagnostic, disabled = false }: {
@@ -47,17 +49,18 @@ export function EditorialStatusPanel({ session: s, onWaiveSource, onVerify, onSe
     const primary = s.diagnostics.find(diagnostic => diagnostic.code === failure.stop?.code && diagnostic.owner === failure.stop?.stage);
     if (primary) failure.diagnostics.unshift(primary);
   }
-  const editorDecisions = [...(s.gapDecisions ?? [])].filter(decision => decision.kind === 'defer' || decision.kind === 'deny' || decision.kind === 'omit');
+  const editorDecisions = [...(s.gapDecisions ?? [])].filter(decision => decision.kind === 'defer' || decision.kind === 'deny' || decision.kind === 'omit' || decision.kind === 'proceed');
   const diagnosticGroups = [...new Map(failure.diagnostics.map(diagnostic => [diagnostic.code, failure.diagnostics.filter(item => item.code === diagnostic.code)])).values()];
-  const decisionText = (kind: string) => kind === 'deny' ? '编辑不允许使用该素材' : kind === 'omit' ? '编辑选择省略该项' : '编辑已知悉并选择继续';
+  const decisionText = (kind: string) => kind === 'deny' ? '编辑不允许使用该素材' : kind === 'omit' ? '编辑选择省略该项' : kind === 'proceed' ? '编辑已授权（允许虚构或放行）' : '编辑已知悉并选择继续';
+  const supportedClaims = s.claims.filter(claim => claim.epistemic === 'supported' && claim.visibility === 'public' && claim.value.trim());
   return <aside aria-label="编辑状态与备注" className="space-y-2 rounded-xl border border-stone-200 bg-stone-50 p-3 text-sm">
     {failure.stop
       ? <p role="status" className="font-semibold">本轮诊断与候选版本已保留在运行轨迹。</p>
       : <p role="status" className="font-semibold">{s.selectedOutput === 'committed' ? '正在查看原确认稿' : s.selectedOutput === 'legacy' ? '正在查看历史确认稿' : editorialStopExplanation(s)}</p>}
     {(s.committed?.confirmation || s.legacy?.confirmed || s.candidate) && <div className={`${SECTION} flex flex-wrap gap-2`}>
-      {s.committed?.confirmation && <button disabled={disabled} onClick={() => onSelectOutput?.('committed')}>查看原确认稿</button>}
-      {s.legacy?.confirmed && <button disabled={disabled} onClick={() => onSelectOutput?.('legacy')}>查看历史确认稿</button>}
-      {s.candidate && <button disabled={disabled} onClick={() => onSelectOutput?.('candidate')}>查看当前候选稿</button>}
+      {s.committed?.confirmation && <button className="rounded-md border border-stone-200 bg-stone-50 px-2.5 py-1 text-xs font-medium text-stone-700 hover:bg-stone-100" disabled={disabled} onClick={() => onSelectOutput?.('committed')}>查看原确认稿</button>}
+      {s.legacy?.confirmed && <button className="rounded-md border border-stone-200 bg-stone-50 px-2.5 py-1 text-xs font-medium text-stone-700 hover:bg-stone-100" disabled={disabled} onClick={() => onSelectOutput?.('legacy')}>查看历史确认稿</button>}
+      {s.candidate && <button className="rounded-md border border-stone-200 bg-stone-50 px-2.5 py-1 text-xs font-medium text-stone-700 hover:bg-stone-100" disabled={disabled} onClick={() => onSelectOutput?.('candidate')}>查看当前候选稿</button>}
     </div>}
     {notes.length > 0 && <section className={SECTION}>
       <h3 className={HEADING}>编辑备注（不进入公开输出）</h3>
@@ -119,6 +122,15 @@ export function EditorialStatusPanel({ session: s, onWaiveSource, onVerify, onSe
         {criterion.rule.kind === 'semantic' ? criterion.rule.instruction : criterion.id}
         {onVerify && <button disabled={disabled} className="ml-2 underline" onClick={() => onVerify(criterion.id)}>编辑已核实此项</button>}
       </li>)}</ul>
+    </section>}
+    {s.candidate && !failure.stop && <section className={SECTION}>
+      <h3 className={HEADING}>候选稿核验概览</h3>
+      <ul className={`${BODY} space-y-1 text-xs text-stone-600`}>
+        <li>当前版本：第 {s.candidate.revision} 版 · {s.candidate.title}</li>
+        <li>正文字数：{s.candidate.bodyMarkdown.replace(/\s+/g, '').length} 字（{s.candidate.blocks.length} 个结构块）</li>
+        <li>排版状态：{s.layout ? '已生成秀米兼容排版（白名单校验通过）' : '默认预览'}</li>
+        {supportedClaims.length > 0 && <li>已采纳事实/设定：{supportedClaims.map(claim => claim.value).join('；')}</li>}
+      </ul>
     </section>}
   </aside>;
 }

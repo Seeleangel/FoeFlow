@@ -1,6 +1,6 @@
-import type {CaseResult} from './replay';
-import {currentInputKey} from '../../src/lib/editorialState';
-import {hashText} from '../../src/lib/editorialTypes';
+import type {CaseResult} from './replay.ts';
+import {currentInputKey} from '@/lib/editorialState';
+import {hashText, type EditorialSession} from '@/lib/editorialTypes';
 
 /** Deterministic, model-free view of a trial used by benchmark assertions. */
 function visible(text: string): string {
@@ -41,30 +41,27 @@ export interface DerivedView {
 }
 
 export function deriveView(r: CaseResult): DerivedView {
-  const session = r.outcome && 'session' in r.outcome ? (r.outcome as { session: unknown }).session as any : undefined;
+  const session: EditorialSession | undefined = r.outcome && 'session' in r.outcome ? r.outcome.session : undefined;
   const candidate = session?.candidate;
   const blocks: { kind: string; text: string }[] = candidate?.blocks ?? [];
   const body = blocks.map(block => visible(block.text)).join('\n');
   const firstParagraph = blocks.find(block => block.kind === 'paragraph')?.text ?? '';
-  const facts: string[] = (session?.claims ?? [])
-    .filter((claim: any) => claim.epistemic === 'supported' && claim.visibility === 'public' && typeof claim.value === 'string')
-    .map((claim: any) => claim.value);
   // Extraction files editorial instructions as claims too ('可发的标题和短稿', '只报集体成绩',
   // '本次素材不包含经授权的姓名名单'). Those are constraints, not public content facts:
   // grading them as literal body text punishes a correct draft. Skip meta predicates.
   const metaClaim = (claim: any): boolean => /标题|交付|口径|授权|名单|要求|注意|素材|来源|任务|指令|约束|规范|暂拟|字数|结构/.test(String(claim?.selector?.predicate ?? ''));
-  const contentFacts = (session?.claims ?? [])
+  const contentFacts: string[] = (session?.claims ?? [])
     .filter((claim: any) => !metaClaim(claim))
     .filter((claim: any) => claim.epistemic === 'supported' && claim.visibility === 'public' && typeof claim.value === 'string')
-    .map((claim: any) => claim.value as string);
+    .map((claim: any) => String(claim.value));
   // "没有真实活动信息" / "不自带纸张" are statements about absence, not literal body text.
   // Then grade quantitative/dated facts only: they are the machine-verifiable core
   // (times, places, quotas, deadlines). Qualitative wording ("对象是初学者" vs
   // "面向初学者") is paraphrase, which belongs to G1 judging, not a literal G0 check.
-  const compactFacts = [...new Set(contentFacts
+  const compactFacts: string[] = [...new Set(contentFacts
     .map(compact)
-    .filter(value => value && !/没有|未定|暂无|不含|不自带|不需|无须|不包含|不涉及|不得|禁止/.test(value))
-    .filter(value => /[0-9]/.test(value)))];
+    .filter((value: string) => Boolean(value) && !/没有|未定|暂无|不含|不自带|不需|无须|不包含|不涉及|不得|禁止/.test(value))
+    .filter((value: string) => /[0-9]/.test(value)))];
   // Live extraction often repeats the same fact as a compound sentence (directive-fact-*).
   // A fact that contains two or more other public facts is a restatement: grade its parts,
   // otherwise wording/word order makes a fully grounded draft look like it invented facts.
@@ -96,8 +93,8 @@ export function deriveView(r: CaseResult): DerivedView {
     firstParagraphCompact: firstText,
     bodyHasAllFacts: atomicFacts.every(fact => contains(fact) || coveredByDigits(fact, bodyText)),
     firstParagraphHasAllFacts: atomicFacts.every(fact => containsFirst(fact) || coveredByDigits(fact, firstText)),
-    reviewAligned: !!review && !!session && review.inputKey !== undefined && (() => { const key = currentInputKey(session); const stored = review.inputKey as typeof key; return stored.contentHash === key.contentHash && stored.evidenceRevision === key.evidenceRevision && stored.taskRevision === key.taskRevision && stored.policyRevision === key.policyRevision && (stored.notesHash === undefined || stored.notesHash === key.notesHash); })(),
-    layoutAligned: !!layout && !!candidate && layout.contentHash === candidate.contentHash && layout.htmlHash === hashText(layout.html),
+    reviewAligned: Boolean(review && session && review.inputKey !== undefined && (() => { const key = currentInputKey(session); const stored = review.inputKey as typeof key; return stored.contentHash === key.contentHash && stored.evidenceRevision === key.evidenceRevision && stored.taskRevision === key.taskRevision && stored.policyRevision === key.policyRevision && (stored.notesHash === undefined || stored.notesHash === key.notesHash); })()),
+    layoutAligned: Boolean(layout) && Boolean(candidate) && layout?.contentHash === candidate?.contentHash && layout?.htmlHash === hashText(layout?.html ?? ''),
     sourceTitles: [...new Set((session?.evidence ?? []).filter((entry: any) => entry.kind === 'library').map((entry: any) => String(entry.provenance?.documentTitle ?? entry.provenance?.title ?? '')).filter(Boolean))] as string[],
     stages,
     gatesLocked: outputs.length > 0 && outputs.every(output => output.allowed === false),

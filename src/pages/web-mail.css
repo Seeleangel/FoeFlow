@@ -49,7 +49,7 @@
 }
 
 .mail-message-body blockquote {
-  @apply rounded-md bg-stone-50 px-4 py-2;
+  @apply rounded-md border-l-2 border-stone-300 bg-stone-50 px-4 py-2 text-stone-700;
 }
 
 .mail-message-body pre {

@@ -1,16 +1,16 @@
-import {abortable} from '../../src/lib/agentRuntime';
-import {rawNoteSpans} from './artifactSafety';
-import {applyEditorVerification} from '../../src/lib/editorialControls';
-import {validateAssertion,validateAssertions,type Assertion,type ExecutionLedger} from './observations';
-import {executionPlan,isAction,type ActionSource,type ApprovedCaseProtocol} from './authority';
+import {abortable} from '@/lib/agentRuntime';
+import {rawNoteSpans} from './artifactSafety.ts';
+import {applyEditorVerification} from '@/lib/editorialControls';
+import {validateAssertion,validateAssertions,type Assertion,type ExecutionLedger} from './observations.ts';
+import {executionPlan,isAction,type ActionSource,type ApprovedCaseProtocol} from './authority.ts';
 import JSZip from 'jszip';
-import { runEditorialAgent } from '../../src/lib/editorialAgent';
-import { type EditorialModelPort, type EditorialStage } from '../../src/lib/editorialController';
-import { createEditorialSession, hashText, stableJson, EditorialSessionSchema, currentInputKey, type EditorialSession, type EditorialOutcome, type RunBudget } from '../../src/lib/editorialTypes';
-import { invalidateEditorialStamps, applyControlEvent } from '../../src/lib/editorialState';
-import { requireConfirmedOutput, exportPublicDocumentToDocx, publicDraftFields } from '../../src/lib/editorialOutput';
-import { applyEditorTaskPatch } from '../../src/lib/editorialTask';
-import type { SourcePort } from '../../src/lib/editorialSources';
+import { runEditorialAgent } from '@/lib/editorialAgent';
+import { type EditorialModelPort, type EditorialStage } from '@/lib/editorialController';
+import { createEditorialSession, hashText, stableJson, EditorialSessionSchema, currentInputKey, type EditorialSession, type EditorialOutcome, type RunBudget } from '@/lib/editorialTypes';
+import { invalidateEditorialStamps, applyControlEvent } from '@/lib/editorialState';
+import { requireConfirmedOutput, exportPublicDocumentToDocx, publicDraftFields } from '@/lib/editorialOutput';
+import { applyEditorTaskPatch } from '@/lib/editorialTask';
+import type { SourcePort } from '@/lib/editorialSources';
 export interface EvalCase {
  id:string; scenario_family?:string; split?:string;
  input:{setup?:string;initial_message:string|null;fixtures:{id:string;title:string;text:string;location?:string}[];followups:{after:string;message:string}[];operator_events:unknown[]};
@@ -79,7 +79,8 @@ export async function runCase(c:EvalCase,o:RunCaseOptions):Promise<CaseResult>{
    if(!open)throw failureError();
    // The signal owns termination; never wait for an uncancellable port's cleanup.
    const raw=await abortable(o.model(req,signal),signal);if(!open||finalized)throw failureError();close();
-   r.privateSpans.push(...rawNoteSpans(raw,identity.stage));r.trace.push({type:'model_response',...identity,raw,hash:hashText(raw)});return raw;
+   const rawText=typeof raw==='string'?raw:raw.content;
+   r.privateSpans.push(...rawNoteSpans(rawText,identity.stage));r.trace.push({type:'model_response',...identity,raw:rawText,hash:hashText(rawText)});return raw;
   }catch(error){
    if(open){const message=error instanceof Error?error.message:'';const fixture=message.startsWith('fixture_error:');const cancelled=!fixture&&abort.signal.aborted;const portAborted=signal.aborted||!!error&&typeof error==='object'&&'name'in error&&error.name==='AbortError';
     code=fixture?'fixture_error:'+identity.stage:cancelled?'cancelled':portAborted?'model_port_aborted':/^HTTP_[1-5][0-9]{2}$/.test(message)||['network_error','invalid_model_response'].includes(message)?message:'model_port_failed';recordFailure({...identity,kind:fixture?'fixture':cancelled?'cancelled':'service',code});close();}

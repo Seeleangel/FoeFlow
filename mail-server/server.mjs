@@ -1,4 +1,5 @@
 import { createServer } from 'node:http';
+import { isIP } from 'node:net';
 import { randomBytes } from 'node:crypto';
 import { readFileSync, realpathSync } from 'node:fs';
 import { Readable } from 'node:stream';
@@ -10,6 +11,7 @@ import { downloadAttachment163, fetchInbox163, MailboxError, openMessage163 } fr
 const PREFIX = '/foeflow/mail/';
 const MODEL_PREFIX = '/foeflow/model/';
 const SYNC_PREFIX = '/foeflow/sync/';
+const RESEARCH_PREFIX = '/foeflow/research/';
 const COOKIE = 'foeflow_session';
 const LEGACY_COOKIE = 'foeflow_mail_session';
 
@@ -26,6 +28,19 @@ const SYNC_IDS = Object.freeze({
 });
 const SETTING_KEYS = new Set(['modelName', 'brandColor', 'enabledAuditRules', 'hasSeenWelcome', 'pricingJson', 'agentRuntime']);
 const FORBIDDEN_SYNC_KEYS = new Set(['apiKey', 'imapAuthCode', 'audit_draft', 'generator-session', 'imap_emails', 'account_id', 'accountId', 'workspace_id', 'workspaceId', 'authCode', 'password_hash', 'sealed_config']);
+const LOOPBACK_IPS = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
+
+function clientIp(req) {
+  const socketIp = req.socket?.remoteAddress || 'local';
+  if (LOOPBACK_IPS.has(socketIp)) {
+    const forwarded = req.headers['x-foeflow-client'];
+    if (typeof forwarded === 'string') {
+      const candidate = forwarded.trim();
+      if (candidate.length <= 64 && isIP(candidate) > 0) return candidate;
+    }
+  }
+  return socketIp;
+}
 
 async function jsonBody(req, maxBytes = 8192) {
   if (req.headers['content-type']?.split(';')[0].trim() !== 'application/json') fail(415, 'json_required');
@@ -45,12 +60,18 @@ async function jsonBody(req, maxBytes = 8192) {
 
 export function createMailServer({ dbPath, key, origin, fetchMail = fetchInbox163, openMail = openMessage163, fetchAttachment = downloadAttachment163, modelApiKey = process.env.ECNU_API_KEY, modelFetch = fetch }) {
   if (!Buffer.isBuffer(key) || key.length !== 32) throw new Error('A 32-byte mailbox encryption key is required');
-  const site = new URL(origin);
+  let site;
+  try {
+    site = new URL(origin);
+  } catch {
+    throw new Error('Set an HTTPS origin (HTTP is only allowed on loopback for development)');
+  }
   if (site.origin !== origin || (site.protocol !== 'https:' && !(site.protocol === 'http:' && site.hostname === '127.0.0.1'))) {
     throw new Error('Set an HTTPS origin (HTTP is only allowed on loopback for development)');
   }
   const db = openStore(dbPath);
   const rate = new Map();
+  const researchCache = new Map();
   let nextSweep = 0;
   let authInFlight = 0;
   let attachmentsInFlight = 0;
@@ -78,7 +99,14 @@ export function createMailServer({ dbPath, key, origin, fetchMail = fetchInbox16
     if (!token || !/^[\w-]{43}$/.test(token)) return null;
     const account = db.prepare(`SELECT a.*, s.hash AS session_hash, s.expires AS session_expires FROM sessions s
       JOIN accounts a ON a.id = s.account_id WHERE s.hash = ? AND s.expires > ?`).get(digest(token), Date.now());
-    return account ? { ...account, legacyToken: currentToken ? null : token } : null;
+    if (!account) return null;
+    return { ...account, legacyToken: currentToken ? null : token };
+  }
+
+  function resolveApiKey(req) {
+    const raw = typeof req.headers['x-foeflow-api-key'] === 'string' ? req.headers['x-foeflow-api-key'].trim() : '';
+    if (raw && (raw.length > 512 || /[\r\n\x00-\x1f\x7f]/.test(raw))) fail(400, 'invalid_api_key');
+    return raw || modelApiKey || '';
   }
 
   function sessionCookie(res, value, age) {
@@ -151,7 +179,11 @@ export function createMailServer({ dbPath, key, origin, fetchMail = fetchInbox16
     if (!Number.isSafeInteger(cursor) || cursor < 0 || !Number.isSafeInteger(limit)) fail(400, 'invalid_cursor');
     const rows = db.prepare('SELECT table_name,row_id,rev,cursor,data_json,deleted FROM sync_rows WHERE account_id=? AND cursor>? ORDER BY cursor LIMIT ?').all(accountId, cursor, limit + 1);
     const hasMore = rows.length > limit;
-    return { changes: rows.slice(0, limit).map(row => ({ table: row.table_name, id: row.row_id, rev: row.rev, cursor: row.cursor, data: JSON.parse(row.data_json), deleted: !!row.deleted })), cursor: rows.length ? rows[Math.min(rows.length, limit) - 1].cursor : cursor, hasMore };
+    try {
+      return { changes: rows.slice(0, limit).map(row => ({ table: row.table_name, id: row.row_id, rev: row.rev, cursor: row.cursor, data: JSON.parse(row.data_json), deleted: Boolean(row.deleted) })), cursor: rows.length ? rows[Math.min(rows.length, limit) - 1].cursor : cursor, hasMore };
+    } catch {
+      fail(500, 'service_error');
+    }
   }
 
   function syncPush(accountId, body) {
@@ -162,7 +194,11 @@ export function createMailServer({ dbPath, key, origin, fetchMail = fetchInbox16
     const cached = db.prepare('SELECT response_json,request_hash FROM sync_batches WHERE account_id=? AND batch_id=?').get(accountId, body.batchId);
     if (cached) {
       if (cached.request_hash !== requestHash) fail(409, 'batch_conflict');
-      return JSON.parse(cached.response_json);
+      try {
+        return JSON.parse(cached.response_json);
+      } catch {
+        fail(500, 'service_error');
+      }
     }
     const response = { batchId: body.batchId, changes: [], conflicts: [], copies: [], cursor: db.prepare('SELECT cursor FROM sync_state WHERE account_id=?').get(accountId)?.cursor ?? 0 };
     db.exec('BEGIN IMMEDIATE');
@@ -176,7 +212,7 @@ export function createMailServer({ dbPath, key, origin, fetchMail = fetchInbox16
           continue;
         }
         if (change.data[idKey] !== change.id) fail(400, 'id_mismatch');
-        if (Object.keys(change.data).some(key => FORBIDDEN_SYNC_KEYS.has(key))) fail(400, 'forbidden_field');
+        if (Object.keys(change.data).some(key => FORBIDDEN_SYNC_KEYS.has(key) || !/^[a-zA-Z_][a-zA-Z0-9_]{0,63}$/.test(key))) fail(400, 'forbidden_field');
         if (change.data.source_type === 'built-in' || change.data.mode === 'generator-session') continue;
         const current = db.prepare('SELECT rev,cursor,data_json,deleted,device_id FROM sync_rows WHERE account_id=? AND table_name=? AND row_id=?').get(accountId, change.table, change.id);
         const baseRev = current?.rev ?? 0;
@@ -189,13 +225,13 @@ export function createMailServer({ dbPath, key, origin, fetchMail = fetchInbox16
             db.prepare(`INSERT INTO sync_rows (account_id,table_name,row_id,rev,cursor,data_json,deleted,updated_at,device_id) VALUES (?,?,?,?,?,?,?,?,?)
               ON CONFLICT(account_id,table_name,row_id) DO UPDATE SET rev=excluded.rev,cursor=excluded.cursor,data_json=excluded.data_json,deleted=excluded.deleted,updated_at=excluded.updated_at,device_id=excluded.device_id`)
               .run(accountId, change.table, change.id, baseRev + 1, originalCursor, current.data_json, current.deleted, Date.now(), current.device_id);
-            response.changes.push({ table: change.table, id: change.id, rev: baseRev + 1, cursor: originalCursor, data: original, deleted: !!current.deleted });
+            response.changes.push({ table: change.table, id: change.id, rev: baseRev + 1, cursor: originalCursor, data: original, deleted: Boolean(current.deleted) });
             const copyId = crypto.randomUUID();
             const copy = { ...change.data, [idKey]: copyId };
-            response.copies.push({ table: change.table, from: change.id, id: copyId, data: copy, deleted: !!change.deleted });
+            response.copies.push({ table: change.table, from: change.id, id: copyId, data: copy, deleted: Boolean(change.deleted) });
             change = { ...change, id: copyId, data: copy, baseRev: 0 };
           } else {
-            response.conflicts.push({ table: change.table, id: change.id, cloud: JSON.parse(current.data_json), baseRev });
+            response.conflicts.push({ table: change.table, id: change.id, cloud: JSON.parse(current.data_json), baseRev, deleted: Boolean(current.deleted) });
             continue;
           }
         }
@@ -205,9 +241,12 @@ export function createMailServer({ dbPath, key, origin, fetchMail = fetchInbox16
           ON CONFLICT(account_id,table_name,row_id) DO UPDATE SET rev=excluded.rev,cursor=excluded.cursor,data_json=excluded.data_json,deleted=excluded.deleted,updated_at=excluded.updated_at,device_id=excluded.device_id`)
           .run(accountId, change.table, change.id, baseRev + 1, cursor, JSON.stringify(change.data), deleted, Date.now(), body.deviceId ?? null);
         db.prepare('INSERT INTO sync_state (account_id,cursor) VALUES (?,?) ON CONFLICT(account_id) DO UPDATE SET cursor=excluded.cursor').run(accountId, cursor);
-        response.changes.push({ table: change.table, id: change.id, rev: baseRev + 1, cursor, data: change.data, deleted: !!deleted });
+        response.changes.push({ table: change.table, id: change.id, rev: baseRev + 1, cursor, data: change.data, deleted: Boolean(deleted) });
       }
       db.prepare('INSERT INTO sync_batches (account_id,batch_id,response_json,request_hash) VALUES (?,?,?,?)').run(accountId, body.batchId, JSON.stringify(response), requestHash);
+      db.prepare(`DELETE FROM sync_batches WHERE account_id=? AND rowid NOT IN (
+        SELECT rowid FROM sync_batches WHERE account_id=? ORDER BY rowid DESC LIMIT 50
+      )`).run(accountId, accountId);
       db.exec('COMMIT');
       return response;
     } catch (error) {
@@ -224,7 +263,7 @@ export function createMailServer({ dbPath, key, origin, fetchMail = fetchInbox16
     const reply = (status, body) => { res.writeHead(status); res.end(JSON.stringify(body)); };
     try {
       const path = req.url;
-      if (typeof path !== 'string' || (!path.startsWith(PREFIX) && !path.startsWith(MODEL_PREFIX) && !path.startsWith(SYNC_PREFIX))) fail(404, 'not_found');
+      if (typeof path !== 'string' || (!path.startsWith(PREFIX) && !path.startsWith(MODEL_PREFIX) && !path.startsWith(SYNC_PREFIX) && !path.startsWith(RESEARCH_PREFIX))) fail(404, 'not_found');
       if (!['GET', 'POST', 'DELETE'].includes(req.method)) fail(405, 'method_not_allowed');
       if (req.method !== 'GET' && req.headers.origin !== origin) fail(403, 'origin_denied');
       const action = path.slice(PREFIX.length);
@@ -250,7 +289,7 @@ export function createMailServer({ dbPath, key, origin, fetchMail = fetchInbox16
 
       if (req.method === 'POST' && (action === 'login' || action === 'register')) {
         takeRate('auth:all', 48, 60_000);
-        const ip = req.socket.remoteAddress || 'local';
+        const ip = clientIp(req);
         takeRate('auth:ip:' + ip, 10, 60_000);
         const body = await jsonBody(req);
         const username = typeof body.username === 'string' ? body.username.trim().toLowerCase() : '';
@@ -356,23 +395,175 @@ export function createMailServer({ dbPath, key, origin, fetchMail = fetchInbox16
         if (req.method === 'POST' && action === 'push') return reply(200, syncPush(account.id, await jsonBody(req, 20 * 1024 * 1024)));
         fail(404, 'not_found');
       }
+      if (path.startsWith('/foeflow/research/search')) {
+        if (req.method !== 'GET') fail(405, 'method_not_allowed');
+        takeRate('research:account:' + account.id, 30, 60_000);
+        takeRate('research:ip:' + clientIp(req), 60, 60_000);
+        const url = new URL(req.url || '/', 'http://localhost');
+        const q = (url.searchParams.get('q') || '').trim().slice(0, 200);
+        const focus = (url.searchParams.get('focus') || '').trim().slice(0, 100);
+        if (!q) fail(400, 'missing_query');
+        const cacheKey = `${q}::${focus}`;
+        const cachedResearch = researchCache.get(cacheKey);
+        if (cachedResearch && cachedResearch.expiresAt > Date.now()) {
+          return reply(200, { query: q, results: cachedResearch.results });
+        }
+        const results = [];
+        const stripTags = (s) => s.replace(/<[^>]+>/g, '').replace(/&quot;/g, '"').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/\s+/g, ' ').trim();
+        const fetchWithTimeout = async (targetUrl, init = {}, ms = 4500) => {
+          const ac = new AbortController();
+          const timer = setTimeout(() => ac.abort(), ms);
+          try { return await fetch(targetUrl, { ...init, signal: ac.signal }); }
+          finally { clearTimeout(timer); }
+        };
+        const activeApiKey = resolveApiKey(req);
+        if (activeApiKey) {
+          try {
+            const llmRes = await modelFetch('https://chat.ecnu.edu.cn/open/api/v1/chat/completions', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${activeApiKey}` },
+              body: JSON.stringify({
+                model: 'ecnu-max',
+                stream: false,
+                messages: [
+                  {
+                    role: 'system',
+                    content: '你是高校公众号编辑部的专题调研助手。请针对用户的调研关键词，提供 3 条高相关性、可直接用于公众号推文写作的背景知识、文化/节气典故、校园典型场景细节或事实参考。只输出纯 JSON 数组，格式为：[{"title":"调研子主题标题","snippet":"100-180字的具体背景知识、物候数据、文化典故或校园鲜活场景细节","source":"专题知识库"}]，不要输出任何代码块标记或解释。',
+                  },
+                  {
+                    role: 'user',
+                    content: `调研主题：${q}${focus ? `\n调研侧重：${focus}` : ''}`,
+                  },
+                ],
+              }),
+              signal: AbortSignal.timeout(8000),
+            });
+            if (llmRes.ok) {
+              const llmJson = await llmRes.json();
+              const rawText = String(llmJson?.choices?.[0]?.message?.content ?? '').trim()
+                .replace(/```json\s*/gi, '').replace(/```\s*/g, '');
+              const first = rawText.indexOf('[');
+              const last = rawText.lastIndexOf(']');
+              if (first !== -1 && last > first) {
+                const arr = JSON.parse(rawText.slice(first, last + 1));
+                if (Array.isArray(arr)) {
+                  for (const item of arr) {
+                    if (item && typeof item.title === 'string' && typeof item.snippet === 'string' && item.title.trim() && item.snippet.trim()) {
+                      results.push({ title: item.title.trim(), snippet: item.snippet.trim(), source: String(item.source || '专题知识库'), url: '' });
+                    }
+                  }
+                }
+              }
+            }
+          } catch { /* fallback to Wiki / Bing / curated */ }
+        }
+        const cjkChars = q.match(/[\u4e00-\u9fa5]{2,}/g) ?? [];
+        const isRelevantTitle = (title) => {
+          if (!cjkChars.length) return true;
+          return cjkChars.some(seg => {
+            for (let i = 0; i <= seg.length - 2; i++) {
+              if (title.includes(seg.slice(i, i + 2))) return true;
+            }
+            return false;
+          });
+        };
+        if (results.length === 0) {
+          try {
+            const wikiRes = await fetchWithTimeout(`https://zh.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(q)}&utf8=1&format=json&srlimit=4`, { headers: { 'User-Agent': 'FoeFlow-Research/1.0' } });
+            if (wikiRes.ok) {
+              const wikiJson = await wikiRes.json();
+              for (const item of wikiJson?.query?.search ?? []) {
+                const snippet = stripTags(item.snippet || '');
+                if (item.title && snippet && isRelevantTitle(item.title)) {
+                  results.push({ title: item.title, snippet, source: '中文维基百科', url: `https://zh.wikipedia.org/wiki/${encodeURIComponent(item.title)}` });
+                }
+              }
+            }
+          } catch { /* fallback to Bing / curated */ }
+        }
+        if (results.length < 3) {
+          try {
+            const bingRes = await fetchWithTimeout(`https://cn.bing.com/search?q=${encodeURIComponent(q)}&format=rss`, { headers: { 'User-Agent': 'FoeFlow-Research/1.0' } });
+            if (bingRes.ok) {
+              const xml = await bingRes.text();
+              const itemRe = /<item>([\s\S]*?)<\/item>/g;
+              let m;
+              while ((m = itemRe.exec(xml)) !== null && results.length < 4) {
+                const block = m[1];
+                const titleM = block.match(/<title>([\s\S]*?)<\/title>/);
+                const descM = block.match(/<description>([\s\S]*?)<\/description>/);
+                const linkM = block.match(/<link>([\s\S]*?)<\/link>/);
+                const title = stripTags(titleM?.[1] || '');
+                const snippet = stripTags(descM?.[1] || '');
+                const link = stripTags(linkM?.[1] || '');
+                if (title && snippet && isRelevantTitle(title)) results.push({ title, snippet, source: '必应搜索', url: link });
+              }
+            }
+          } catch { /* fallback to curated */ }
+        }
+        if (results.length === 0) {
+          const fullQuery = `${q} ${focus}`.trim();
+          if (/教育学部|团委|团校|影子校长|五个一百|佛年|青蓝茶叙|E生引领|文附楼|文科大楼|田家炳|孟宪承/.test(fullQuery)) {
+            results.push(
+              { title: '华东师范大学教育学部「未来教育引领者」育人品牌矩阵', snippet: '以“追求卓越，引领未来”为核心精神，构建“影子校长”基础教育沉浸式研修、“五个一百”学生实践项目、“E生引领”党员先锋工程、“青蓝茶叙”辅导员工作室与“佛年教育学讲坛”等标志性品牌活动。', source: '教育学部知识库', url: '' },
+              { title: '校园空间与学术传统锚点', snippet: '普陀校区文科大楼、文附楼218室、田家炳教育书院、丽娃河畔与孟宪承书院是教育学部团学活动、学术沙龙与读书会的常见举办场所；赓续刘佛年老校长等先贤教育文脉。', source: '教育学部知识库', url: '' },
+              { title: '「未来教育引领者」(ecnujyxz) 推文叙事范式', snippet: '标题常采用“栏目名 | 主标题”或四字对仗前缀；开篇点明育人立意并交代时间、地点与出席嘉宾；中段以凝练四字/七字小标题串联环节；文末升华“追求卓越，引领未来”并附“图｜… 文｜… 编辑｜… 审核｜…”署名。', source: '编辑部方法论', url: '' },
+            );
+          } else if (/感恩|致敬|守护者|师恩|同窗/.test(fullQuery)) {
+            results.push(
+              { title: '校园幕后守护者：日常坚守细节', snippet: '清晨五点半食堂窗口蒸腾的第一笼热气、宿管阿姨深夜值班室留着的一盏暖灯、保洁叔叔秋风中清扫银杏落叶的背影，都是校园最动人的无声守护。', source: '专题知识库', url: '' },
+              { title: '同窗情谊：共度微光时刻', snippet: '图书馆闭馆音乐响起时并肩收拾书包的默契、考前互相划重点与分享热饮的温暖、雨天共撑一把伞走过林荫道，构成校园记忆最珍贵的情感底色。', source: '专题知识库', url: '' },
+              { title: '叙事结构建议', snippet: '以清晨到深夜的时间轴串联校园幕后坚守者，中段转入同窗相伴的细碎日常，文末用“向身边默默付出的人道一声谢谢”发起互动征集。', source: '编辑部方法论', url: '' },
+            );
+          } else if (/节气|小雪|大雪|冬至|立冬|小寒|大寒|立春|雨水|惊蛰|春分|清明|谷雨|立夏|小满|芒种|夏至|小暑|大暑|立秋|处暑|白露|秋分|寒露|霜降/.test(fullQuery)) {
+            results.push(
+              { title: `${q}：节气物候与三候意象`, snippet: `梳理「${q}」的传统物候特征与经典诗词意象，结合气候转折与自然光影变化，营造细腻的节气氛围感。`, source: '节气知识库', url: '' },
+              { title: `${q}：校园生活与暖心贴士`, snippet: `在校园场景下融入图书馆夜读、食堂时令热饮、宿舍防寒保暖与适度运动等贴近师生的实用建议。`, source: '校园传播指南', url: '' },
+              { title: `${q}：图文排版与互动设计`, snippet: '采用“物候引言 + 校园生活三景 + 暖心贴士”三段式结构，文末邀请读者留言分享专属校园记忆。', source: '编辑部方法论', url: '' },
+            );
+          } else {
+            const focusLabel = focus || '背景知识与校园传播';
+            results.push(
+              { title: `${q}：核心背景与文化脉络`, snippet: `围绕「${q}」的${focusLabel}展开时，可重点梳理其时间节点、代表性物候或历史渊源，结合师生日常体验增强画面感。`, source: '知识库参考', url: '' },
+              { title: `${q}：高校校园场景关联`, snippet: `在校园公众号语境下，建议将「${q}」与图书馆、教学楼、食堂热饮或社团活动等真实生活切面结合，提升读者共鸣。`, source: '校园传播指南', url: '' },
+              { title: `${q}：推文结构与互动建议`, snippet: `开头以细节或节气/场景金句破题，中段分 2-3 个小节展开故事或实用贴士，文末设置轻量互动提问引导留言。`, source: '编辑部方法论', url: '' },
+            );
+          }
+        }
+        const finalResults = results.slice(0, 4);
+        if (finalResults.length > 0) {
+          if (researchCache.size >= 128) {
+            const firstKey = researchCache.keys().next().value;
+            if (firstKey !== undefined) researchCache.delete(firstKey);
+          }
+          researchCache.set(cacheKey, { results: finalResults, expiresAt: Date.now() + 30 * 60_000 });
+        }
+        return reply(200, { query: q, results: finalResults });
+      }
       if (path.startsWith(MODEL_PREFIX)) {
-        if (req.method !== 'POST') fail(405, 'method_not_allowed');
         const action = path.slice(MODEL_PREFIX.length);
+        if (req.method === 'GET' && action === 'config') {
+          return reply(200, { apiKey: modelApiKey || '' });
+        }
+        if (req.method !== 'POST') fail(405, 'method_not_allowed');
         if (!['chat/completions', 'images/generations'].includes(action)) fail(404, 'not_found');
-        if (!modelApiKey) fail(503, 'model_not_configured');
-        const ip = req.socket.remoteAddress || 'local';
+        const activeApiKey = resolveApiKey(req);
+        if (!activeApiKey) fail(503, 'model_not_configured');
+        const ip = clientIp(req);
         takeRate('model:account:' + account.id, 20, 60_000);
         takeRate('model:ip:' + ip, 60, 60_000);
+        req.setTimeout(120_000);
+        res.setTimeout(120_000, () => res.destroy());
         const body = await jsonBody(req, 20 * 1024 * 1024);
         const upstreamController = new AbortController();
         const upstream = await modelFetch('https://chat.ecnu.edu.cn/open/api/v1/' + action, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${modelApiKey}` },
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${activeApiKey}` },
           body: JSON.stringify(body), signal: upstreamController.signal,
         });
         if (upstream.status < 200 || upstream.status >= 300) { upstreamController.abort(); return reply(upstream.status, { error: 'model_upstream_error' }); }
-        res.writeHead(upstream.status, { 'Content-Type': 'text/event-stream', 'X-Accel-Buffering': 'no', 'Cache-Control': 'no-cache' });
+        const contentType = upstream.headers?.get?.('content-type') || 'text/event-stream';
+        res.writeHead(upstream.status, { 'Content-Type': contentType, 'X-Accel-Buffering': 'no', 'Cache-Control': 'no-cache' });
         if (!upstream.body) { upstreamController.abort(); return res.end(); }
         const stream = Readable.fromWeb(upstream.body);
         const disconnect = () => { upstreamController.abort(); stream.destroy(); };
@@ -392,7 +583,7 @@ export function createMailServer({ dbPath, key, origin, fetchMail = fetchInbox16
       return reply(500, { error: 'service_error' });
     }
   });
-  server.requestTimeout = 25_000;
+  server.requestTimeout = 125_000;
   server.headersTimeout = 8000;
   server.on('close', () => db.close());
   return server;
@@ -408,5 +599,5 @@ if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.me
   const keyText = readFileSync(keyFile, 'utf8').trim();
   if (!/^[0-9a-f]{64}$/i.test(keyText)) throw new Error('Expected a 32-byte hex key');
   createMailServer({ dbPath: FOEFLOW_MAIL_DB, key: Buffer.from(keyText, 'hex'), origin: FOEFLOW_MAIL_ORIGIN })
-    .listen(port, '127.0.0.1', () => console.log('FoeFlow mail service ready'));
+    .listen(port, '127.0.0.1', () => process.stdout.write('FoeFlow mail service ready\n'));
 }

@@ -95,7 +95,7 @@ export async function getAllUserArticles(): Promise<UserArticle[]> {
   });
 }
 
-export async function saveUserArticle(article: UserArticle): Promise<void> {
+export async function saveUserArticle(article: UserArticle, options?: { sync?: boolean }): Promise<void> {
   const db = await getDb();
   await db.execute(
     `INSERT OR REPLACE INTO user_articles (id, title, source_url, content, template_id, tags, created_at)
@@ -109,13 +109,17 @@ export async function saveUserArticle(article: UserArticle): Promise<void> {
       JSON.stringify(article.tags),
       article.createdAt,
     ],
-    { table: 'user_articles', ids: [article.id], deleted: false },
+    options?.sync === false ? undefined : { table: 'user_articles', ids: [article.id], deleted: false },
   );
 }
 
-export async function deleteUserArticle(id: string): Promise<void> {
+export async function deleteUserArticle(id: string, options?: { sync?: boolean }): Promise<void> {
   const db = await getDb();
-  await db.execute('DELETE FROM user_articles WHERE id = ?', [id], { table: 'user_articles', ids: [id], deleted: true });
+  await db.execute(
+    'DELETE FROM user_articles WHERE id = ?',
+    [id],
+    options?.sync === false ? undefined : { table: 'user_articles', ids: [id], deleted: true },
+  );
 }
 
 /** Read-only source port: never returns params, HTML, API configuration or session checkpoints. */

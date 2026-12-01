@@ -23,7 +23,23 @@ export function deriveGaps(s: EditorialSession): Gap[] {
     const claims = requirement.id === 'intake:facts' && hasConsumedLibraryFacts(s, result.claims) ? result.claims.filter(claim => claim.epistemic === 'supported' && claim.visibility === 'public') : result.claims.filter(c => selectorsEquivalent(s, c.selector, requirement.selector) && c.epistemic === 'supported' && c.visibility === 'public');
     const conflict = result.conflicts.find(g => selectorsEquivalent(s, g.selector, requirement.selector));
     const omitted = s.task.permittedOmissions.some(o => o.requirementId === requirement.id && validRefs(s, o.refs) && o.refs.every(ref => s.evidence.find(e => e.id === ref.evidenceId)?.kind === 'editor_message'));
-    add({ id: 'gap-' + hashText(requirement.id + selectorKey(requirement.selector)).slice(0,24), requirementId: requirement.id, selector: requirement.selector, kind: conflict?.kind ?? 'missing', gapClass: 'fact', askable: requirement.askable !== false, whyNeeded: requirement.whyNeeded, label: requirement.label, reason: requirement.whyNeeded, state: omitted ? 'waived' : claims.length && !conflict ? 'resolved' : 'open', blocking: requirement.necessity === 'blocking' && requirement.askable !== false, alternatives: conflict?.alternatives ?? (requirement.id === 'intake:facts' ? ['我补充', '用工作台已有素材', '允许虚构'].map((label, index) => ({ id: 'intake-fact-' + index, label, refs: requirement.refs })) : requirement.resolution === 'omit_or_replace' ? [{ id: 'wait', label: '等待补充或授权', refs: [] }, { id: 'replace', label: '由编辑选择已授权替代素材', refs: [] }, { id: 'omit', label: '由编辑明确省略该项', refs: [] }] : []), resolutionClaimIds: claims.map(c => c.id) });
+    const alternatives = conflict?.alternatives ?? (
+      requirement.id === 'intake:audience'
+        ? (requirement.label === '内容切入角度与目标受众'
+          ? ['偏温情散文与校园日常', '偏实用科普与暖心贴士', '偏图文清单与互动话题'].map((label, index) => ({ id: 'intake-aud-' + index, label, refs: requirement.refs }))
+          : requirement.label === '目标读者与情感基调'
+            ? ['全院师生 · 温暖治愈风', '在校同学 · 青春共鸣风', '师生校友 · 庄重感怀风'].map((label, index) => ({ id: 'intake-aud-' + index, label, refs: requirement.refs }))
+            : [])
+        : requirement.id === 'intake:facts'
+          ? (requirement.label === '典型人物或校园场景细节'
+            ? ['我补充具体人物细节', '基于常见校园场景自由创作', '允许虚构']
+            : ['我补充', '用工作台已有素材', '允许虚构']
+          ).map((label, index) => ({ id: 'intake-fact-' + index, label, refs: requirement.refs }))
+          : requirement.resolution === 'omit_or_replace'
+            ? [{ id: 'wait', label: '等待补充或授权', refs: [] }, { id: 'replace', label: '由编辑选择已授权替代素材', refs: [] }, { id: 'omit', label: '由编辑明确省略该项', refs: [] }]
+            : []
+    );
+    add({ id: 'gap-' + hashText(requirement.id + selectorKey(requirement.selector)).slice(0,24), requirementId: requirement.id, selector: requirement.selector, kind: conflict?.kind ?? 'missing', gapClass: 'fact', askable: requirement.askable !== false, whyNeeded: requirement.whyNeeded, label: requirement.label, reason: requirement.whyNeeded, state: omitted ? 'waived' : claims.length && !conflict ? 'resolved' : 'open', blocking: requirement.necessity === 'blocking' && requirement.askable !== false, alternatives, resolutionClaimIds: claims.map(c => c.id) });
   }
   for (const conflict of result.conflicts) if (!gaps.some(g => selectorsEquivalent(s, g.selector, conflict.selector) && g.state !== 'resolved')) add({ ...structuredClone(conflict), gapClass: 'fact', askable: true, whyNeeded: conflict.whyNeeded ?? conflict.reason });
   for (const criterion of s.task.criteria) {
