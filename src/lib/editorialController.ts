@@ -1,3 +1,4 @@
+// Legacy v2 eval/replay harness only — not imported by production.
 import { abortable, throwIfAborted } from './agentRuntime';
 import { parseJsonObject } from './agentValidation';
 import { applyFactPatch, canonicalScopeId, resolveFacts } from './editorialFacts';
@@ -12,7 +13,7 @@ import { applyToolEvents, startEditorialRun } from './editorialState';
 import { applyEditorTurn, ensureQuestionState, activeBatch, latestUnprocessedEditorMessage, questionProjection, sessionAsTurnView } from './editorialTurnState';
 import { processEditorTurn, validateAnswerMappings, type AnswerMappingResult } from './editorialTurnProcessor';
 import { classifyFailure, failureFromError, makeStopRecord, type FailureDescriptor } from './editorialFailure';
-import { loadRequiredSource, readSourceDocument, recordSourceConsumption, SourceSearchCache, localSourcePort, type SourcePort } from './editorialSources';
+import { loadRequiredSource, readSourceDocument, recordSourceConsumption, SourceSearchCache, localSourcePort } from './editorialSources';
 import { getAllThemes, getDefaultTheme } from './themeLoader';
 import { buildAuditPrompt } from './apiClient';
 import { parseAuditResult } from './auditParser';
@@ -21,47 +22,27 @@ import { createFreeLayoutStamp } from './freeLayout';
 import { startAgentRun, finishAgentRun } from './analytics';
 import { applyRequirementGate } from './editorialRequirementsGate';
 import { saveAuditRecord } from './auditStorage';
-import { AUDIT_RULE_IDS, type AuditRecord } from '@/types';
-import { DEFAULT_RUN_BUDGET, RunBudgetSchema, ToolActionSchema, ReviewStampSchema, EditorialNoteSchema, gateEffectOf, hashText, stableJson, sameEntitySet, currentInputKey, sameInputKey, artifactNotesKey, type EditorialSession, type EditorialOutcome, type EditorialToolEvent, type ToolAction, type ToolResult, type RunBudget, type GateReport, type LoadedSource, type EditorialNote, type ReviewStamp, type AuditToolResult } from './editorialTypes';
+import { AUDIT_RULE_IDS } from '@/types';
+import { DEFAULT_RUN_BUDGET, RunBudgetSchema, ToolActionSchema, ReviewStampSchema, EditorialNoteSchema, gateEffectOf, hashText, stableJson, sameEntitySet, currentInputKey, sameInputKey, artifactNotesKey, type EditorialSession, type EditorialOutcome, type EditorialToolEvent, type ToolAction, type ToolResult, type RunBudget, type LoadedSource, type EditorialNote, type ReviewStamp, type AuditToolResult } from './editorialTypes';
 import type { ModelCallRecord, ModelCallMetadata, RunReport, StopRecord } from './editorialTypesV3';
-export type EditorialStage = 'preflight' | 'extract' | 'decide' | 'write' | 'audit' | 'review' | 'layout' | 'repair' | 'mapping';
-export type EditorialModelResult = string | ({ content: string } & ModelCallMetadata);
-export type EditorialModelPort = (request: { stage: EditorialStage; data: Record<string, unknown> }, signal: AbortSignal) => Promise<EditorialModelResult>;
-export interface ControllerOptions {
-  session: EditorialSession; model: EditorialModelPort; signal: AbortSignal; sources?: SourcePort; budget?: Partial<RunBudget>;
-  template?: { name: string; structureJson: Record<string, unknown> }; runId?: string; now?: () => number; isCurrent?: () => boolean; layoutMode?: 'free' | 'template';
-  onEvent?: (event: EditorialToolEvent) => void; onCheckpoint?: (session: EditorialSession) => void; onToolResult?: (result: ToolResult) => void; onStep?: (label: string) => void;
-  onAuditRecord?: (record: AuditRecord) => Promise<void>;
-  /** Authoring stops at the candidate; delivery runs the explicit confirmation pipeline. */
-  workflow?: 'authoring' | 'delivery';
-  auditSeed?: { contentHash: string; result: AuditToolResult };
-  auditWaiver?: { reason: string };
-  /** Retry after a structured stop: reuse the persisted contract instead of re-planning it. */
-  resumeFromStop?: boolean;
-}
+import {
+  openGaps,
+  canHandoff,
+  allowedActions,
+  type EditorialStage,
+  type EditorialModelResult,
+  type EditorialModelPort,
+  type ControllerOptions,
+} from './editorialGates';
+export {
+  canHandoff,
+  allowedActions,
+  type EditorialStage,
+  type EditorialModelResult,
+  type EditorialModelPort,
+  type ControllerOptions,
+};
 type Payload = EditorialToolEvent extends infer E ? E extends EditorialToolEvent ? Omit<E, 'sessionId' | 'runId' | 'expectedRevision'> : never : never;
-const openGaps = (s: EditorialSession) => deriveGaps(s).filter(g => g.blocking && (g.state === 'open' || g.state === 'asked'));
-/** One gate for review shortcuts, submit, resume and final confirmation. */
-export function canHandoff(s: EditorialSession): GateReport {
-  const gate = validateAcceptance(s, s.layout); const key = currentInputKey(s);
-  const require = (id: string, passed: boolean, detail: string) => { gate.checks.push({ criterionId: id, status: passed ? 'pass' : 'unknown', verifier: 'controller', detail }); if (!passed) gate.blockers.push(id); };
-  require('review_current', !!s.review && sameInputKey(s.review.inputKey, key) && !s.review.blocking.length && !s.review.issues.some(issue => issue.severity === 'blocking'), '同一输入版本须完成无阻断审稿。');
-  require('layout_current', !!s.layout && s.layout.contentHash === key.contentHash && s.layout.htmlHash === hashText(s.layout.html), '同版公开正文须完成排版。');
-  for (const gap of openGaps(s)) require(gap.id, false, gap.label + '：' + gap.reason);
-  gate.blockers = [...new Set(gate.blockers)]; return gate;
-}
-export function allowedActions(s: EditorialSession, budget: RunBudget, auditedContentHash?: string, retryFailedAudit = false, authoring = false, explicitAudit = false, auditWaived = false): ToolAction['tool'][] {
-  if (s.mode === 'audit_only') return s.candidate && budget.modelCalls > 0 && (auditedContentHash !== s.candidate.contentHash || retryFailedAudit) ? ['audit'] : [];
-  const actions: ToolAction['tool'][] = [];
-  if (budget.searches > 0) actions.push('search');
-  if (s.task.requiredSources.some(source => !sourceRequirementSatisfied(s, source) && !sourceWaiver(s, source.id))) actions.push('read');
-  if (openGaps(s).length) actions.push('ask');
-  if (budget.writes > 0 && budget.modelCalls > 0 && !auditWaived && taskContractValid(s) && !openGaps(s).length) actions.push('write');
-  if (s.candidate && budget.modelCalls > 0 && (!authoring || explicitAudit) && !auditWaived && (auditedContentHash !== s.candidate.contentHash || retryFailedAudit)) actions.push('audit');
-  if (!authoring && s.candidate && budget.modelCalls > 0 && (!s.review || !sameInputKey(s.review.inputKey, currentInputKey(s)))) actions.push('review');
-  if (!authoring && s.candidate && makePublicDocument(s).document && (!s.layout || s.layout.contentHash !== s.candidate.contentHash)) actions.push('layout');
-  if (!canHandoff(s).blockers.length) actions.push('submit'); return actions;
-}
 /** Canonical semantic identities exclude envelope/entity UUIDs and cosmetic wording. */
 function semanticState(s: EditorialSession) {
   const sortedSet = (values: unknown[]) => [...new Set(values.map(stableJson))].sort();
@@ -316,7 +297,9 @@ export async function runEditorialController(options: ControllerOptions): Promis
     await consume(needed);
   };
   const finish = (): EditorialOutcome | undefined => {
-    updateGaps(); if (auditBlocking().length) return;
+    updateGaps();
+    if (auditBlocking().length) return;
+    if (options.workflow === 'delivery' && (auditGate.pending || (!options.auditWaiver && (!currentAudit() || currentAudit()?.parseStatus === 'failed')))) return;
     const gate = canHandoff(s); if (gate.blockers.length) return;
     closeRun('ready');
     emit([{ type: 'gate_recorded', gate }]); emit([{ type: 'handoff_ready' }]);
@@ -417,6 +400,10 @@ export async function runEditorialController(options: ControllerOptions): Promis
    */
   const runDeterministicPipeline = async (): Promise<EditorialOutcome | undefined> => {
     const authored = finishAuthoring(); if (authored) return authored;
+    if (options.workflow === 'delivery' && s.candidate && !options.auditWaiver && (!currentAudit() || currentAudit()?.parseStatus === 'failed')) {
+      await audit();
+      if (auditBlocking().length) return undefined;
+    }
     const fallback = deterministicNext();
     if (fallback && fallback !== 'ready' && fallback.tool === 'review') await review();
     if (s.candidate && (!s.layout || s.layout.contentHash !== s.candidate.contentHash)) await layout();
@@ -825,14 +812,19 @@ export async function runEditorialController(options: ControllerOptions): Promis
       const ready = options.workflow === 'authoring' ? finishAuthoring() : finish(); if (ready) return ready;
       if (stalls >= Math.max(1, config.maxNoProgress)) {
         if (s.candidate && !openGaps(s).length) {
-          if (options.workflow !== 'authoring' && (!s.review || !sameInputKey(s.review.inputKey, currentInputKey(s)))) await review();
-          if (options.workflow !== 'authoring' && s.candidate && (!s.layout || s.layout.contentHash !== s.candidate.contentHash)) await layout();
+          if (options.workflow === 'delivery' && !options.auditWaiver && (!currentAudit() || currentAudit()?.parseStatus === 'failed')) await audit();
+          if (options.workflow !== 'authoring' && !auditBlocking().length && (!s.review || !sameInputKey(s.review.inputKey, currentInputKey(s)))) await review();
+          if (options.workflow !== 'authoring' && !auditBlocking().length && s.candidate && (!s.layout || s.layout.contentHash !== s.candidate.contentHash)) await layout();
           const ready = options.workflow === 'authoring' ? finishAuthoring() : finish(); if (ready) return ready;
         }
         return stop('no_progress');
       }
     }
-    if (options.workflow !== 'authoring' && s.candidate && !s.review && used.modelCalls < config.modelCalls) { await review(); const ready = finish(); if (ready) return ready; }
+    if (options.workflow !== 'authoring' && s.candidate && !s.review && used.modelCalls < config.modelCalls) {
+      if (options.workflow === 'delivery' && !options.auditWaiver && (!currentAudit() || currentAudit()?.parseStatus === 'failed')) await audit();
+      if (!auditBlocking().length) await review();
+      const ready = finish(); if (ready) return ready;
+    }
     return stop('decision_budget_exhausted');
   } catch (error) {
     if (options.signal.aborted || options.isCurrent && !options.isCurrent()) throw new DOMException('任务已停止', 'AbortError');

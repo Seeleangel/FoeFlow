@@ -1,4 +1,4 @@
-import { currentWebWorkspace } from '@/lib/webWorkspace';
+import { currentWebWorkspace, reloadForSessionChange } from '@/lib/webWorkspace';
 import { loadSettings } from '@/lib/settingsStorage';
 import { isWebApp } from '@/lib/platform';
 import { loadUserApiKey } from '@/lib/userApiKey';
@@ -81,6 +81,18 @@ async function proxyFetch(
   }
 }
 
+function parseErrorCodeAndHandleSession(status: number, body: string): string {
+  let errCode = '';
+  try {
+    const parsedErr = JSON.parse(body) as { error?: string };
+    if (typeof parsedErr?.error === 'string') errCode = parsedErr.error;
+  } catch { /* ignore non-JSON */ }
+  if (status === 401 && errCode === 'sign_in_required' && isWebApp && currentWebWorkspace()) {
+    reloadForSessionChange();
+  }
+  return errCode;
+}
+
 export async function callSchoolLLM(
   messages: ChatMessage[], temperature?: number, maxTokens?: number, signal?: AbortSignal,
   configuration?: Pick<AppSettings, 'apiUrl' | 'apiKey' | 'modelName'>,
@@ -88,7 +100,7 @@ export async function callSchoolLLM(
   if (signal?.aborted) throw new DOMException('任务已停止', 'AbortError');
   const settings = configuration ?? await loadSettings();
   if (signal?.aborted) throw new DOMException('任务已停止', 'AbortError');
-  const userApiKey = (configuration?.apiKey?.trim()) || loadUserApiKey();
+  const userApiKey = configuration !== undefined ? (configuration.apiKey?.trim() ?? '') : loadUserApiKey();
   if (!isWebApp && (!settings.apiUrl || !(settings.apiKey || userApiKey))) {
     throw new Error('API 配置不完整，请先在设置中填写');
   }
@@ -104,7 +116,16 @@ export async function callSchoolLLM(
     body: JSON.stringify(body),
   }, signal, userApiKey);
   const latencyMs = Date.now() - startedAt;
-  if (response.status !== 200) throw new Error(`API 请求失败：${response.status}`);
+  if (response.status !== 200) {
+    const errCode = parseErrorCodeAndHandleSession(response.status, response.body);
+    const apiErrorMessages: Record<string, string> = {
+      model_not_configured: '服务端未配置默认模型密钥，请先在「设置」中填写个人 API Key',
+      invalid_api_key: '个人 API Key 格式无效，请检查后重试',
+      slow_down: '模型请求过于频繁，请稍后再试',
+      sign_in_required: '登录已失效，请重新登录',
+    };
+    throw new Error(apiErrorMessages[errCode] ?? `API 请求失败：${response.status}`);
+  }
   let data: {
     choices?: Array<{ message?: { content?: string }; finish_reason?: string }>;
     model?: string;
@@ -180,76 +201,11 @@ ${styleSection}
 4. 在需要配图的位置标注【此处配图：配图说明】`;
 }
 
-export async function callSchoolLLMWithImage(
-  textPrompt: string,
-  base64Image: string
-): Promise<LLMResponse> {
-  return callSchoolLLMWithImages(textPrompt, [base64Image]);
-}
-
-export async function callSchoolLLMWithImages(
-  textPrompt: string,
-  base64Images: string[]
-): Promise<LLMResponse> {
-  const settings = await loadSettings();
-  if (!isWebApp && (!settings.apiUrl || !settings.apiKey)) {
-    throw new Error('API 配置不完整，请先在设置中填写');
-  }
-
-  const imageContents = base64Images.map((base64) => ({
-    type: 'image_url',
-    image_url: { url: `data:image/png;base64,${base64}` },
-  }));
-
-  const modelName = settings.modelName || 'default';
-  const requestBody = JSON.stringify({
-    model: modelName,
-    messages: [
-      {
-        role: 'user',
-        content: [
-          { type: 'text', text: textPrompt },
-          ...imageContents,
-        ],
-      },
-    ],
-    temperature: 0.2,
-  });
-  const requestHeaders = {
-    'Content-Type': 'application/json',
-    Authorization: `Bearer ${settings.apiKey}`,
-  };
-
-  const startedAt = Date.now();
-  const response = await proxyFetch(settings.apiUrl, {
-    method: 'POST',
-    headers: requestHeaders,
-    body: requestBody,
-  }, undefined, loadUserApiKey());
-  const latencyMs = Date.now() - startedAt;
-
-  if (response.status !== 200) {
-    throw new Error(`API 请求失败：${response.status} ${response.body}`);
-  }
-
-  let data: {
-    choices?: [{ message?: { content?: string } }];
-    model?: string;
-    usage?: APIUsage;
-  };
-  try {
-    data = JSON.parse(response.body);
-  } catch {
-    throw new Error('API 返回数据格式异常');
-  }
-  const content = data.choices?.[0]?.message?.content ?? '';
-  return { content, usage: readUsage(data.usage), latencyMs, modelName, responseModelName: data.model ?? null };
-}
-
 export interface ImageGenerationResponse {
   created: number;
   data: Array<{
-    url: string;
+    url?: string;
+    b64_json?: string;
     revised_prompt?: string;
   }>;
 }
@@ -265,10 +221,14 @@ export interface ImageGenerationOptions {
  */
 export async function callImageAPI(
   prompt: string,
-  options?: ImageGenerationOptions
+  options?: ImageGenerationOptions,
+  signal?: AbortSignal,
 ): Promise<ImageGenerationResponse> {
+  if (signal?.aborted) throw new DOMException('任务已停止', 'AbortError');
   const settings = await loadSettings();
-  if (!isWebApp && (!settings.apiUrl || !settings.apiKey)) {
+  if (signal?.aborted) throw new DOMException('任务已停止', 'AbortError');
+  const userApiKey = loadUserApiKey();
+  if (!isWebApp && (!settings.apiUrl || !(settings.apiKey || userApiKey))) {
     throw new Error('API 配置不完整，请先在设置中填写 API Key');
   }
 
@@ -284,16 +244,17 @@ export async function callImageAPI(
   });
   const requestHeaders = {
     'Content-Type': 'application/json',
-    Authorization: `Bearer ${settings.apiKey}`,
+    Authorization: `Bearer ${settings.apiKey || userApiKey}`,
   };
 
   const response = await proxyFetch(imageUrl, {
     method: 'POST',
     headers: requestHeaders,
     body: requestBody,
-  }, undefined, loadUserApiKey());
+  }, signal, userApiKey);
 
   if (response.status !== 200) {
+    parseErrorCodeAndHandleSession(response.status, response.body);
     throw new Error(`文生图 API 请求失败：${response.status} ${response.body}`);
   }
 
@@ -301,69 +262,5 @@ export async function callImageAPI(
     return JSON.parse(response.body) as ImageGenerationResponse;
   } catch {
     throw new Error('文生图 API 返回数据格式异常');
-  }
-}
-
-export async function callSchoolLLMStream(
-  messages: ChatMessage[],
-  onChunk: (chunk: string) => void,
-  onError?: (error: Error) => void
-): Promise<void> {
-  const settings = await loadSettings();
-  if (!isWebApp && (!settings.apiUrl || !settings.apiKey)) {
-    throw new Error('API 配置不完整，请先在设置中填写');
-  }
-
-  const requestBody = JSON.stringify({
-    model: settings.modelName || 'default',
-    messages,
-    temperature: 0.7,
-    stream: true,
-  });
-  const requestHeaders = {
-    'Content-Type': 'application/json',
-    Authorization: `Bearer ${settings.apiKey}`,
-  };
-
-  const { body, status } = await proxyFetch(settings.apiUrl, {
-    method: 'POST', headers: requestHeaders, body: requestBody,
-  }, undefined, loadUserApiKey());
-  if (status !== 200) throw new Error(`API 请求失败：${status}`);
-
-  // Parse SSE format line by line and simulate streaming
-  const lines = body.split('\n');
-  try {
-    for (const line of lines) {
-      const trimmed = line.trim();
-      if (!trimmed.startsWith('data: ')) continue;
-
-      const data = trimmed.slice(6);
-      if (data === '[DONE]') continue;
-
-      try {
-        const parsed = JSON.parse(data) as {
-          choices?: [{ delta?: { content?: string } }];
-          error?: { message?: string };
-        };
-        if (parsed.error?.message) {
-          throw new Error(`流式错误：${parsed.error.message}`);
-        }
-        const content = parsed.choices?.[0]?.delta?.content;
-        if (content) {
-          onChunk(content);
-          // Small delay to preserve streaming feel when body arrives all at once
-          await new Promise((resolve) => setTimeout(resolve, 8));
-        }
-      } catch (parseErr) {
-        if (parseErr instanceof Error && parseErr.message.startsWith('流式错误')) {
-          throw parseErr;
-        }
-      }
-    }
-  } catch (err) {
-    if (onError) {
-      onError(err instanceof Error ? err : new Error(String(err)));
-    }
-    throw err;
   }
 }

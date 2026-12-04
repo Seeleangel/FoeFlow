@@ -69,7 +69,7 @@ export interface AgentMessage {
   toolCalls?: { index: number; id: string; name: string; arguments: string }[]; toolCallId?: Id;
   status: 'streaming' | 'done' | 'interrupted' | 'error';
 }
-export interface AgentRunEvent { seq: number; type: 'text.delta' | 'tool.start' | 'tool.end' | 'run.end'; payload: unknown }
+export interface AgentRunEvent { seq: number; type: 'text.delta' | 'tool.start' | 'tool.progress' | 'tool.end' | 'run.end'; payload: unknown }
 
 export type ModelCallResult = 'ok' | 'transport_error' | 'syntax_error' | 'schema_error' | 'semantic_error';
 export interface ModelCallMetadata {

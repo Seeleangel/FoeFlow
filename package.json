@@ -12,6 +12,7 @@
     "build": "tsc -b && vite build --mode web --outDir dist-web",
     "lint": "eslint .",
     "test": "vitest",
+    "test:server": "node --test mail-server/tests/*.test.mjs",
     "test:e2e": "playwright test",
     "editorial:eval": "node scripts/editorial-eval/cli.mjs",
     "audit:eval": "node scripts/audit-eval/cli.mjs",

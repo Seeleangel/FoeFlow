@@ -44,8 +44,8 @@ export function hasUploadedMaterial(s: EditorialSession): boolean {
 }
 export function explicitWriteBypass(s: EditorialSession): boolean {
   if (hasUploadedMaterial(s)) return true;
-  const text = latestEditorRecord(s)?.text ?? '';
-  return /别问|别再问|不要追问|无需追问|不用追问|直接写/.test(text);
+  if ((s.gapDecisions ?? []).some(d => d.kind === 'proceed' && d.note === DIRECT_WRITE_DECISION_NOTE)) return true;
+  return s.evidence.some(r => r.kind === 'editor_message' && /别问|别再问|不要追问|无需追问|不用追问|直接写/.test(r.text));
 }
 function requirement(id: string, audience: boolean, refs: EvidenceRef[], genre: EditorialGenre): InformationRequirement {
   if (audience) {

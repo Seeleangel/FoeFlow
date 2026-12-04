@@ -51,6 +51,14 @@ export interface ProjectionResult { document?: PublicDocument; blockers: Diagnos
 export interface OutputBundle { document: PublicDocument; layout: LayoutStamp }
 export interface LegacySnapshot { mode: 'pending' | 'confirmed' | 'legacy-manual' | 'damaged'; title: string; text: string; html: string; confirmed: boolean; originalConfirmation?: unknown; raw: unknown }
 export interface SessionImageItem { id: Id; src: string; caption: string; kind: 'uploaded' | 'generated'; createdAt: number }
+export interface SessionSnapshot {
+  id: Id;
+  createdAt: string;
+  source: 'write' | 'edit_draft' | 'layout' | 'manual_edit' | 'restore';
+  label: string;
+  candidate: DraftArtifact;
+  layout?: LayoutStamp;
+}
 export interface EditorialHandoff { status: 'pending' | 'confirmed'; notes: string[]; sources: string[] }
 export interface EditorialSession {
   schemaVersion: 2; sessionId: Id; revision: number; evidenceRevision: number; policyRevision: number;
@@ -64,6 +72,7 @@ export interface EditorialSession {
   selectedOutput?: 'candidate' | 'committed' | 'legacy';
   mode?: 'audit_only';
   sessionImages?: SessionImageItem[];
+  snapshots?: SessionSnapshot[];
 }
 export type EditorialOutcome =
   | { type: 'question'; session: EditorialSession; question: QuestionBatch; notice?: string; assistantMessage?: string }
@@ -74,6 +83,7 @@ export type ToolAction =
   | { tool: 'web_search'; query: string; focus?: string }
   | { tool: 'read'; documentId: Id; sourceRequirementId: Id; range?: [number, number] }
   | { tool: 'write'; instructions: string; repairCriterionIds: Id[] }
+  | { tool: 'edit_draft'; instructions?: string }
   | { tool: 'audit' } | { tool: 'review' } | { tool: 'layout'; themeId?: string } | { tool: 'ask'; gapIds: Id[] } | { tool: 'submit' };
 export interface AuditToolIssue { ruleId: string | null; severity: 'high' | 'medium' | 'low' | 'pass'; excerpt: string; message: string; suggestion: string }
 export interface AuditToolResult { parseStatus: 'ok' | 'degraded' | 'failed'; issues: AuditToolIssue[]; filteredOutCount: number; usage: AuditUsage | null; latencyMs: number | null; modelName: string | null; responseModelName: string | null }
@@ -157,9 +167,10 @@ const questionBatchV3 = obj({ id, createdAtMessageId: id, gapIds: ids, items: ar
 const stopFieldsV3 = (v: unknown) => v === undefined || !!v && typeof v === 'object' && !Array.isArray(v) && Object.values(v).every(value => typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean');
 const modelCallRecordV3 = obj({ callId: id, stage: id, attempt: num, contractVersion: id, startedAt: str, endedAt: str, result: en('ok', 'transport_error', 'syntax_error', 'schema_error', 'semantic_error'), acceptedCount: num, quarantinedCount: num, errorCodes: arr(str), usage: opt(union(obj({ promptTokens: union(num, en(null)), completionTokens: union(num, en(null)), totalTokens: union(num, en(null)) }), en(null))), latencyMs: opt(num), modelName: opt(str), responseModelName: opt(union(str, en(null))), firstTokenMs: opt(num), protocol: opt(en('sse', 'json')), finishReason: opt(union(str, en(null))), interrupted: opt(en('aborted', 'network_error', 'invalid_tool_arguments')) });
 const stopRecordV3 = obj({ code: id, class: en('external', 'input', 'internal'), stage: opt(id), retryable: bool, headline: id, detail: str, fields: opt(stopFieldsV3), actions: arr(en('retry', 'supply', 'waive', 'edit_task', 'answer', 'confirm', 'report')), traceId: id, preserved: obj({ candidateRevision: opt(num), committedRevision: opt(num), inputKey: opt(inputKey) }) });
-const runReportV3 = obj({ runId: id, startedAt: str, endedAt: str, outcome: en('needs_editor', 'ready', 'stopped', 'cancelled'), stop: opt(stopRecordV3), modelCalls: arr(modelCallRecordV3), agentDiagnostics: arr(diagnostic), timeline: opt(arr(obj({ seq: num, type: en('text.delta', 'tool.start', 'tool.end', 'run.end'), payload: () => true }))), writeMetricVersion: opt(en('tool_result_v1')) });
+const runReportV3 = obj({ runId: id, startedAt: str, endedAt: str, outcome: en('needs_editor', 'ready', 'stopped', 'cancelled'), stop: opt(stopRecordV3), modelCalls: arr(modelCallRecordV3), agentDiagnostics: arr(diagnostic), timeline: opt(arr(obj({ seq: num, type: en('text.delta', 'tool.start', 'tool.progress', 'tool.end', 'run.end'), payload: () => true }))), writeMetricVersion: opt(en('tool_result_v1')) });
 const sessionImage = obj({ id, src: str, caption: str, kind: en('uploaded', 'generated'), createdAt: num });
-const session = obj({ schemaVersion: en(2), sessionId: id, revision: num, evidenceRevision: num, policyRevision: num, evidence: arr(evidence), readReceipts: arr(receipt), scopes: arr(scope), alignments: arr(alignment), claims: arr(claim), permissions: arr(permission), task, gaps: arr(gap), candidate: opt(draft), review: opt(review), layout: opt(layout), gate: opt(gate), committed: opt(obj({ artifact: draft, layout, confirmation: opt(confirmation) })), phase: en('planning', 'gathering', 'writing', 'reviewing', 'waiting_input', 'pending_confirmation', 'confirmed', 'incomplete', 'failed'), activeRunId: opt(id), lastQuestion: opt(question), lastStop: opt(obj({ code: id, unresolvedIds: ids, nextActions: arr(str) })), turns: opt(arr(turnRecordV3)), questionBatches: opt(arr(questionBatchV3)), activeBatchId: opt(id), answers: opt(arr(answerRecordV3)), gapDecisions: opt(arr(gapDecisionV3)), agentDiagnostics: opt(arr(diagnostic)), lastRun: opt(runReportV3), editorialNotes: opt(arr(note)), diagnostics: arr(diagnostic), humanVerifications: arr(human), legacy: opt(obj({ mode: en('pending', 'confirmed', 'legacy-manual', 'damaged'), title: str, text: str, html: str, confirmed: bool, originalConfirmation: () => true, raw: () => true })), selectedOutput: opt(en('candidate', 'committed', 'legacy')), mode: opt(en('audit_only')), sessionImages: opt(arr(sessionImage)) });
+const sessionSnapshot = obj({ id, createdAt: id, source: en('write', 'edit_draft', 'layout', 'manual_edit', 'restore'), label: id, candidate: draft, layout: opt(layout) });
+const session = obj({ schemaVersion: en(2), sessionId: id, revision: num, evidenceRevision: num, policyRevision: num, evidence: arr(evidence), readReceipts: arr(receipt), scopes: arr(scope), alignments: arr(alignment), claims: arr(claim), permissions: arr(permission), task, gaps: arr(gap), candidate: opt(draft), review: opt(review), layout: opt(layout), gate: opt(gate), committed: opt(obj({ artifact: draft, layout, confirmation: opt(confirmation) })), phase: en('planning', 'gathering', 'writing', 'reviewing', 'waiting_input', 'pending_confirmation', 'confirmed', 'incomplete', 'failed'), activeRunId: opt(id), lastQuestion: opt(question), lastStop: opt(obj({ code: id, unresolvedIds: ids, nextActions: arr(str) })), turns: opt(arr(turnRecordV3)), questionBatches: opt(arr(questionBatchV3)), activeBatchId: opt(id), answers: opt(arr(answerRecordV3)), gapDecisions: opt(arr(gapDecisionV3)), agentDiagnostics: opt(arr(diagnostic)), lastRun: opt(runReportV3), editorialNotes: opt(arr(note)), diagnostics: arr(diagnostic), humanVerifications: arr(human), legacy: opt(obj({ mode: en('pending', 'confirmed', 'legacy-manual', 'damaged'), title: str, text: str, html: str, confirmed: bool, originalConfirmation: () => true, raw: () => true })), selectedOutput: opt(en('candidate', 'committed', 'legacy')), mode: opt(en('audit_only')), sessionImages: opt(arr(sessionImage)), snapshots: opt(arr(sessionSnapshot)) });
 const envelope = { sessionId: id, runId: id, expectedRevision: num };
 const eventShapes: Record<string, Check>[] = [
   { type: en('evidence_loaded'), records: arr(evidence), receipts: arr(receipt) },
@@ -188,7 +199,7 @@ export const DIAGNOSTIC_GATE_EFFECTS: Readonly<Record<string, 'block' | 'info'>>
   invalid_patch: 'info', invalid_fact_patch: 'info', batch_candidate_not_validated: 'info', claim_identity_changed: 'info',
   declassification_requires_editor: 'info', status_transition_without_basis: 'info', permission_identity_immutable: 'info', permission_upgrade_requires_editor: 'info',
   invalid_permission: 'info', task_patch_rejected: 'info', migrated_plan_ambiguity: 'info', invalid_action: 'info', model_output_quarantined: 'info', extract_repair_failed: 'info',
-  model_output_invalid: 'info', invalid_notes: 'info', invalid_diagnostics: 'info', invalid_extraction: 'info', audit_issues_filtered: 'info', audit_high_waived: 'info', audit_waiver_locked: 'info', library_searched: 'info', tool_execution_error: 'info', edit_target_not_found: 'info', waiting_editor: 'info',
+  model_output_invalid: 'info', invalid_notes: 'info', invalid_diagnostics: 'info', invalid_extraction: 'info', audit_issues_filtered: 'info', audit_high_waived: 'info', audit_waiver_locked: 'info', library_searched: 'info', tool_execution_error: 'info', edit_target_not_found: 'info', waiting_editor: 'info', doom_loop_detected: 'info', steering_injected: 'info', edit_draft_applied: 'info', layout_reused: 'info', tool_not_available: 'info',
 });
 export function gateEffectOf(diagnostic: Diagnostics): 'block' | 'info' {
   if (diagnostic.gateEffect === 'block' || diagnostic.gateEffect === 'info') return diagnostic.gateEffect;
@@ -230,7 +241,7 @@ export const RunBudgetSchema = schema<RunBudget>(obj({ decisions: num, writes: n
 const range: Check = v => Array.isArray(v) && v.length === 2 && v.every(num) && v[1] > v[0];
 export const ToolActionSchema = schema<ToolAction>(union(
   obj({ tool: en('search'), query: id, forRequirementIds: ids }), obj({ tool: en('web_search'), query: id, focus: opt(str) }), obj({ tool: en('read'), documentId: id, sourceRequirementId: id, range: opt(range) }),
-  obj({ tool: en('write'), instructions: id, repairCriterionIds: ids }), obj({ tool: en('audit') }), obj({ tool: en('review') }), obj({ tool: en('layout'), themeId: opt(id) }), obj({ tool: en('ask'), gapIds: ids }), obj({ tool: en('submit') })
+  obj({ tool: en('write'), instructions: id, repairCriterionIds: ids }), obj({ tool: en('edit_draft'), instructions: opt(str) }), obj({ tool: en('audit') }), obj({ tool: en('review') }), obj({ tool: en('layout'), themeId: opt(id) }), obj({ tool: en('ask'), gapIds: ids }), obj({ tool: en('submit') })
 ));
 const auditToolResult = obj({
   parseStatus: en('ok', 'degraded', 'failed'),
@@ -239,7 +250,7 @@ const auditToolResult = obj({
   usage: union(obj({ promptTokens: union(num, en(null)), completionTokens: union(num, en(null)), totalTokens: union(num, en(null)) }), en(null)),
   latencyMs: union(num, en(null)), modelName: union(str, en(null)), responseModelName: union(str, en(null)),
 });
-export const ToolResultSchema = schema<ToolResult>(obj({ tool: en('search', 'web_search', 'read', 'write', 'audit', 'review', 'layout', 'ask', 'submit'), status: en('progress', 'no_progress', 'rejected', 'failed'), code: id, changedIds: ids, events: arr(toolEvent), allowedNext: arr(en('search', 'web_search', 'read', 'write', 'audit', 'review', 'layout', 'ask', 'submit')), diagnostics: arr(diagnostic), loadedSources: opt(arr(obj({ sourceRequirementId: opt(id), documentId: id, evidenceId: id, range }))), audit: opt(auditToolResult) }));
+export const ToolResultSchema = schema<ToolResult>(obj({ tool: en('search', 'web_search', 'read', 'write', 'edit_draft', 'audit', 'review', 'layout', 'ask', 'submit'), status: en('progress', 'no_progress', 'rejected', 'failed'), code: id, changedIds: ids, events: arr(toolEvent), allowedNext: arr(en('search', 'web_search', 'read', 'write', 'edit_draft', 'audit', 'review', 'layout', 'ask', 'submit')), diagnostics: arr(diagnostic), loadedSources: opt(arr(obj({ sourceRequirementId: opt(id), documentId: id, evidenceId: id, range }))), audit: opt(auditToolResult) }));
 export const EditorialOutcomeSchema = schema<EditorialOutcome>(union(
   obj({ type: en('question'), session, question, notice: opt(str), assistantMessage: opt(str) }), obj({ type: en('draft'), session, artifact: draft, handoff: obj({ status: en('pending') }), assistantMessage: opt(str) }), obj({ type: en('incomplete', 'failed'), session, reason: id, assistantMessage: opt(str) })
 ));

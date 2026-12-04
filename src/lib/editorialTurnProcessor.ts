@@ -163,8 +163,10 @@ function bindAnswers(batch: QuestionBatch, message: EditorMessageInput, ref: Evi
         const item = itemById.get(mapping.gapId);
         const quote = mapping.quote.trim();
         if (!item || marks.has(item.gapId) || !quote) continue;
+        const mark = valueRecord(item, quote);
+        if (!mark) continue;
         marks.set(item.gapId, {
-          method: 'model_mapped', mark: { choice: 'supply', value: quote },
+          method: 'model_mapped', mark,
           refs: [{ evidenceId: ref.evidenceId, revision: ref.revision, start: mapping.start, end: mapping.end, quote: mapping.quote }],
         });
       }

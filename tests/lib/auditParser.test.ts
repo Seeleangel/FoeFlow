@@ -91,4 +91,15 @@ describe('parseAuditResult', () => {
     expect(result.issues).toHaveLength(1);
     expect(result.issues[0].location).toBe('登陆平台');
   });
+
+  it('should parse markdown-fenced JSON objects where issues precede coverage and handle malformed issue fields safely', () => {
+    const fenced = '审核结果如下：\n```json\n{"issues":[{"ruleId":"typo","dimension":"text","severity":"high","location":{"p":1},"message":null,"suggestion":123},null],"coverage":[{"ruleId":"typo","verdict":"fail","evidence":"x"}]}\n```';
+    const result = parseAuditResult(fenced);
+    expect(result.parseStatus).toBe('ok');
+    expect(result.issues).toHaveLength(1);
+    expect(result.issues[0].location).toBe('[object Object]');
+    expect(result.issues[0].suggestion).toBe('123');
+    expect(result.issues[0].message).toBe('');
+    expect(result.coverage).toHaveLength(1);
+  });
 });

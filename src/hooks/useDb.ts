@@ -4,6 +4,7 @@ import { currentWebWorkspace } from '@/lib/webWorkspace';
 interface WorkspaceDb {
   select<T>(query: string, bindValues?: unknown[]): Promise<T>;
   execute(query: string, bindValues?: unknown[], meta?: { table: string; ids: string[]; deleted?: boolean }): Promise<unknown>;
+  executeDurable?(query: string, bindValues?: unknown[], options?: { requireModified?: number; meta?: { table: string; ids: string[]; deleted?: boolean } }): Promise<{ rowsAffected: number }>;
   flush?(): Promise<void>;
   sync?(): Promise<{ deviceId: string; rowCount: number; conflictCount: number }>;
   resolveConflict?(table: string, rowId: string, useLocal: boolean): Promise<void>;

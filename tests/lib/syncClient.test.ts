@@ -149,7 +149,58 @@ describe('offline outbox synchronization', () => {
     await syncing;
     const verifier = await openBrowserDb('concurrent-workspace');
     expect((await verifier.select('SELECT COUNT(*) AS count FROM generated_drafts'))[0].count).toBe(2);
+    expect(await verifier.select('SELECT content_text FROM generated_drafts WHERE id = ?', ['first'])).toEqual([{ content_text: 'A-new' }]);
     expect(await verifier.select('SELECT row_id FROM sync_outbox ORDER BY row_id')).toEqual([{ row_id: 'first' }, { row_id: 'second' }]);
+  });
+
+  it('should coalesce outbox mutations chronologically by rowid and not advance sync_row_revs on conflicted rows', async () => {
+    const storage = new Storage();
+    Object.assign(globalThis, { indexedDB: storage, BroadcastChannel: class { addEventListener() {} postMessage() {} } });
+    const { openBrowserDb } = await vi.importActual<typeof import('@/lib/browserDb')>('@/lib/browserDb');
+    const db = await openBrowserDb('order-and-rev-workspace');
+    await db.execute('CREATE TABLE generated_drafts (id TEXT PRIMARY KEY, content_text TEXT, mode TEXT)');
+    await db.execute('CREATE TABLE user_articles (id TEXT PRIMARY KEY, title TEXT, content TEXT)');
+    await db.execute('CREATE TABLE sync_outbox (mutation_id TEXT PRIMARY KEY, table_name TEXT, row_id TEXT, base_rev INTEGER, data_json TEXT, deleted INTEGER)');
+    await db.execute('CREATE TABLE sync_meta (cursor INTEGER, device_id TEXT, last_synced_at INTEGER)');
+    await db.execute('CREATE TABLE sync_row_revs (table_name TEXT, row_id TEXT, rev INTEGER, deleted INTEGER, PRIMARY KEY(table_name,row_id))');
+    await db.execute('CREATE TABLE sync_conflicts (table_name TEXT, row_id TEXT, cloud_rev INTEGER, cloud_json TEXT, PRIMARY KEY(table_name,row_id))');
+
+    // Insert older mutation with lexicographically LARGER UUID ('zzzz...') and newer mutation with SMALLER UUID ('0000...')
+    await db.execute('INSERT INTO generated_drafts VALUES (?,?,?)', ['draft-order', 'latest-v2', 'generator-draft']);
+    await db.execute('INSERT INTO sync_outbox VALUES (?,?,?,?,?,?)', ['zzzz-older', 'generated_drafts', 'draft-order', 0, JSON.stringify({ id: 'draft-order', content_text: 'older-v1', mode: 'generator-draft' }), 0]);
+    await db.execute('INSERT INTO sync_outbox VALUES (?,?,?,?,?,?)', ['0000-newer', 'generated_drafts', 'draft-order', 0, JSON.stringify({ id: 'draft-order', content_text: 'latest-v2', mode: 'generator-draft' }), 0]);
+
+    // Conflicted non-draft row at local rev 1
+    await db.execute('INSERT INTO user_articles VALUES (?,?,?)', ['art-1', 'local-title', 'local']);
+    await db.execute('INSERT INTO sync_row_revs VALUES (?,?,?,?)', ['user_articles', 'art-1', 1, 0]);
+    await db.execute('INSERT INTO sync_outbox VALUES (?,?,?,?,?,?)', ['mut-art-1', 'user_articles', 'art-1', 1, JSON.stringify({ id: 'art-1', title: 'local-title', content: 'local' }), 0]);
+
+    let pushedDraftText = '';
+    vi.stubGlobal('fetch', vi.fn(async (_url, options) => {
+      if (options?.method === 'POST') {
+        const body = JSON.parse(String(options.body));
+        pushedDraftText = body.changes.find((c: { id: string }) => c.id === 'draft-order')?.data?.content_text ?? '';
+        return new Response(JSON.stringify({
+          batchId: body.batchId,
+          changes: [{ table: 'generated_drafts', id: 'draft-order', rev: 1, cursor: 1, data: { id: 'draft-order', content_text: pushedDraftText, mode: 'generator-draft' }, deleted: false }],
+          conflicts: [{ table: 'user_articles', id: 'art-1', baseRev: 2, cloud: { id: 'art-1', title: 'cloud-title', content: 'cloud' }, deleted: false }],
+          copies: [],
+          cursor: 2,
+        }));
+      }
+      return new Response(JSON.stringify({
+        changes: [{ table: 'user_articles', id: 'art-1', rev: 2, cursor: 2, data: { id: 'art-1', title: 'cloud-title', content: 'cloud' }, deleted: false }],
+        cursor: 2,
+        hasMore: false,
+      }));
+    }));
+
+    await db.sync!();
+    expect(pushedDraftText).toBe('latest-v2');
+    expect((await db.select('SELECT content_text FROM generated_drafts WHERE id = ?', ['draft-order']))[0].content_text).toBe('latest-v2');
+    // Conflicted row must retain rev=1 so subsequent local edit does not silently overwrite cloud rev=2
+    expect((await db.select('SELECT rev FROM sync_row_revs WHERE table_name = ? AND row_id = ?', ['user_articles', 'art-1']))[0].rev).toBe(1);
+    expect((await db.select('SELECT title FROM user_articles WHERE id = ?', ['art-1']))[0].title).toBe('local-title');
   });
 
   it('should push more than 500 deleted rows in separate batches', async () => {

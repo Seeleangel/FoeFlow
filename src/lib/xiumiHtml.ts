@@ -1,4 +1,22 @@
 import { safeArticleHtml } from '@/lib/safeArticleHtml';
+import {
+  buildBlueprintStyles,
+  buildGroupChildStyle,
+  buildGroupLabelStyle,
+  buildGroupWrapperStyle,
+  canCenterSingleLine,
+  COLOPHON_LINE_RE,
+  DIVIDER_LINE_RE,
+  extractBlueprintFromDom,
+  fitsSingleCenteredLine,
+  formatSectionNumber,
+  isLabelPrefixedLine,
+  resolveAndSanitizeBlueprint,
+  SANS_STACK,
+  SERIF_STACK,
+  type EditorialLayoutBlueprint,
+  type ResolvedLayoutBlueprint,
+} from '@/lib/layoutBlueprint';
 import { generateXiumiIllustrationDataUrl } from '@/lib/xiumiImage';
 import {
   buildPartWatermarkSvg,
@@ -23,6 +41,11 @@ const ATTRS = new Set([
   'style', 'class', 'data-editorial-block', 'data-layout', 'data-xiumi-figure', 'data-xiumi-caption',
   'data-after-block', 'data-image-id', 'data-xiumi-decor', 'data-xiumi-role', 'data-xiumi-comp',
   'data-hero-mode', 'data-section-mode', 'data-stickers', 'data-quote-decor',
+  'data-archetype', 'data-rhythm', 'data-masthead', 'data-section-style',
+  'data-section-layout', 'data-section-numbering',
+  'data-canvas-mode', 'data-body-rhythm', 'data-chapter-cards', 'data-section-header-mode', 'data-xiumi-chapter-card',
+  'data-colophon-style', 'data-palette', 'data-eyebrow',
+  'data-xiumi-group', 'data-group-label', 'data-group-tone',
   'aria-hidden', 'contenteditable', 'src', 'alt', 'width', 'height', 'loading', 'href', 'title',
   'target', 'rel', 'colspan', 'rowspan', 'viewbox', 'xmlns', 'fill', 'fill-opacity', 'fill-rule',
   'stroke', 'stroke-width', 'stroke-linecap', 'stroke-linejoin', 'stroke-dasharray', 'stroke-opacity',
@@ -49,7 +72,12 @@ const STYLES = new Set([
 ]);
 const IMAGE_HOSTS = new Set(['mmbiz.qpic.cn', 'chat.ecnu.edu.cn']);
 const RESOURCE = /\b(?:url|image-set|image|cross-fade|element)\s*\(/i;
-const visible = (value: string) => value.replace(/^#{1,6}\s+|^>\s+|^(?:[-*]|\d+\.)\s+/gm, '').replace(/\*\*(.*?)\*\*|\*(.*?)\*|`(.*?)`/g, '$1$2$3');
+const visible = (value: string) =>
+  value
+    .replace(/^\|(?:\s*:?-+:?\s*\|)+\s*$/gm, '')
+    .replace(/^\|(.*)\|$/gm, (_, row: string) => row.replace(/\|/g, ' '))
+    .replace(/^#{1,6}\s+|^>\s+|^(?:[-*]|\d+\.)\s+/gm, '')
+    .replace(/\*\*(.*?)\*\*|\*(.*?)\*|`(.*?)`/g, '$1$2$3');
 const normalized = (value: string) => visible(value).normalize('NFKC').replace(/\s+/g, '');
 
 export type XiumiPresetKey = 'editorial' | 'academic' | 'minimal' | 'youth';
@@ -61,9 +89,6 @@ interface XiumiPresetPalette {
   highlightBg: string;
   mutedInk: string;
 }
-
-const SERIF_STACK = "'Songti SC', 'STSong', 'Noto Serif SC', 'Source Han Serif SC', 'SimSun', Georgia, serif";
-const SANS_STACK = "-apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif";
 
 const XIUMI_PALETTES: Record<XiumiPresetKey, XiumiPresetPalette> = {
   editorial: { primary: '#8c1515', ruleColor: '#e6e4dd', surfaceBg: '#f7f6f2', highlightBg: 'rgba(217, 169, 78, 0.26)', mutedInk: '#66615b' },
@@ -241,13 +266,10 @@ function blockTag(block: ContentBlock): string {
   return 'p';
 }
 
-const DIVIDER_RE = /^(?:[-*_]\s*){3,}$/;
-const BYLINE_RE = /^(?:图|文|图文|撰稿|文字|文案|编辑|排版|美编|审核|审稿|审校|责编|出品|统筹|摄影|图片|配图|来源|供稿|初审|复审|终审|指导|署名)\s*[|｜丨：:]/;
-
 function isBylineText(text: string, isTrailing = false): boolean {
   const cleaned = cleanBlockLine(text).trim();
-  if (BYLINE_RE.test(cleaned)) return true;
-  if (isTrailing && cleaned.length <= 80 && (/(?:图|文|编辑|审核|撰稿|摄影|出品|来源|供稿)\s*[|｜丨：:]/.test(cleaned) || /^[-—─\s]*(?:华东师范大学|教育学部|未来教育引领者|出品|供稿)/.test(cleaned))) {
+  if (COLOPHON_LINE_RE.test(cleaned)) return true;
+  if (isTrailing && cleaned.length <= 80 && (/(?:图|文|文案|排版|指导教师|编辑|审核|撰稿|摄影|出品|来源|供稿)\s*[|｜丨：:]/.test(cleaned) || /^[-—─\s]*(?:华东师范大学|教育学部|未来教育引领者|出品|供稿)/.test(cleaned))) {
     return true;
   }
   return false;
@@ -326,7 +348,7 @@ function recolorElement(el: HTMLElement, tag: string, blockText: string, preset:
     recolorAllBorders(el, preset.ruleColor);
     return;
   }
-  if (tag === 'p' && DIVIDER_RE.test(blockText.trim())) {
+  if (tag === 'p' && DIVIDER_LINE_RE.test(blockText.trim())) {
     el.style.setProperty('color', preset.mutedInk);
     recolorAllBorders(el, preset.ruleColor);
     return;
@@ -368,6 +390,7 @@ export interface NormalizeXiumiOptions {
   instruction?: string;
   previousHtml?: string;
   decor?: XiumiDecorConfig;
+  blueprint?: EditorialLayoutBlueprint;
 }
 
 function styleCardGroupNode(node: HTMLElement, isFirst: boolean, isLast: boolean, surfaceBg: string, ruleColor: string): void {
@@ -430,7 +453,7 @@ function applySectionCards(
     const node = renderedNodes[idx];
     const text = blocks[idx]?.text ?? '';
     const isTrailing = idx >= renderedNodes.length - 2;
-    if (DIVIDER_RE.test(text.trim()) || isBylineText(text, isTrailing)) {
+    if (DIVIDER_LINE_RE.test(text.trim()) || isBylineText(text, isTrailing)) {
       flushGroup();
       continue;
     }
@@ -473,7 +496,7 @@ function applyBylineAlignmentInstruction(instr: string, renderedNodes: HTMLEleme
   if (!alignVal) return;
   let matchedAny = false;
   for (let idx = 0; idx < renderedNodes.length; idx++) {
-    if (isBylineText(blocks[idx]?.text ?? '', idx >= renderedNodes.length - 2)) {
+    if (isBylineText(blocks[idx]?.text ?? '', idx >= renderedNodes.length - 4)) {
       renderedNodes[idx].style.setProperty('text-align', alignVal);
       matchedAny = true;
     }
@@ -523,7 +546,7 @@ function applyTypographyScaleInstruction(instr: string, renderedNodes: HTMLEleme
   for (let idx = 0; idx < renderedNodes.length; idx++) {
     const node = renderedNodes[idx];
     const text = blocks[idx]?.text ?? '';
-    const isBodyNode = (node.tagName === 'P' || node.tagName === 'LI') && !DIVIDER_RE.test(text.trim()) && !isBylineText(text, idx >= renderedNodes.length - 2);
+    const isBodyNode = (node.tagName === 'P' || node.tagName === 'LI') && !DIVIDER_LINE_RE.test(text.trim()) && !isBylineText(text, idx >= renderedNodes.length - 4);
     if (isBodyNode) {
       if (targetFontSize) node.style.setProperty('font-size', targetFontSize);
       if (targetLineHeight) node.style.setProperty('line-height', targetLineHeight);
@@ -539,13 +562,14 @@ function applyLayoutInstruction(
   figureSlots: { afterIndex: number }[],
   preset: ReturnType<typeof presetStyles> | undefined,
   instruction?: string,
+  opts?: { skipCards?: boolean },
 ): void {
   const instr = instruction?.trim() ?? '';
   if (!instr) return;
   if (/左右留白|两边留白|两侧留白|留白宽|宽留白|边距/.test(instr)) {
     output.style.setProperty('padding', '32px 28px 40px 28px');
   }
-  if (/卡片|框住|分块框/.test(instr) && renderedNodes.length > 0) {
+  if (!opts?.skipCards && /卡片|框住|分块框/.test(instr) && renderedNodes.length > 0) {
     applySectionCards(renderedNodes, blocks, figureSlots, preset?.surfaceBg ?? '#f7f6f2', preset?.ruleColor ?? '#e6e4dd');
   }
   applyHeadingAlignmentInstruction(instr, title, renderedNodes);
@@ -919,7 +943,7 @@ function populateBlockNode(ctx: PopulateBlockContext): void {
     populatePresetQuoteNode(ctx, preset, inlineStyles);
     return;
   }
-  if (tag === 'p' && DIVIDER_RE.test(blockText.trim())) {
+  if (tag === 'p' && DIVIDER_LINE_RE.test(blockText.trim())) {
     if (decor.sectionMode !== 'none') node.append(buildDividerPictorialDecor(root, preset.key, decor));
     appendInlineMarkdown(root, node, blockText, inlineStyles);
     return;
@@ -1203,7 +1227,7 @@ function computePresetBlockBaseStyle(
   }
   if (tag === 'p') {
     const trimmed = blockText.trim();
-    if (DIVIDER_RE.test(trimmed)) return preset.divider;
+    if (DIVIDER_LINE_RE.test(trimmed)) return preset.divider;
     if (isBylineText(trimmed, isTrailing)) return preset.byline;
     return preset.p;
   }
@@ -1422,6 +1446,713 @@ function prepareNormalizationSources(html: string, options?: NormalizeXiumiOptio
   return { root, source, candidates, prevSource, prevCandidates, hasExistingStyledContent };
 }
 
+function isTablePipeRow(text: string): boolean {
+  const t = text.trim();
+  return t.startsWith('|') && t.endsWith('|') && t.length >= 3;
+}
+
+function isTableSepRow(text: string): boolean {
+  return /^\|(?:\s*:?-+:?\s*\|)+\s*$/.test(text.trim());
+}
+
+function splitTableCells(text: string): string[] {
+  return text
+    .trim()
+    .slice(1, -1)
+    .split('|')
+    .map(c => c.trim());
+}
+
+function buildBlueprintFigureNode(
+  root: Document,
+  slot: ResolvedFigureSlot,
+  mutedInk: string,
+): HTMLElement {
+  return buildXiumiFigure(root, slot.src, slot.caption, mutedInk, slot.afterBlockId, slot.imageId);
+}
+
+function populateBlueprintH2Node(
+  root: Document,
+  node: HTMLElement,
+  blockText: string,
+  h2Index: number,
+  resolved: ResolvedLayoutBlueprint,
+  bpStyles: ReturnType<typeof buildBlueprintStyles>,
+  decor: ResolvedXiumiDecor,
+  inlineStyles: { strong: string; em: string; code: string },
+): void {
+  const { sectionHeader, palette, chapterCards, sectionHeaderMode, artAssets } = resolved;
+  if (chapterCards) {
+    if (sectionHeaderMode === 'brush_overlay' && artAssets?.section?.src) {
+      const overlayInk = (artAssets.section.centerLuminance ?? 0.35) >= 0.52 ? palette.primary : '#ffffff';
+      const fitsDefault = fitsSingleCenteredLine(blockText, { fontSizePx: 16.5, letterSpacingPx: 0.8, containerWidthPx: 276 });
+      node.style.setProperty('margin', '-40px 14px 14px 14px');
+      node.style.setProperty('padding', '6px 16px');
+      node.style.setProperty('color', overlayInk);
+      if (!fitsDefault) {
+        const fitsCompact = fitsSingleCenteredLine(blockText, { fontSizePx: 14.5, letterSpacingPx: 0.4, containerWidthPx: 292 });
+        node.style.setProperty('font-size', '14.5px');
+        node.style.setProperty('letter-spacing', '0.4px');
+        node.style.setProperty('text-align', fitsCompact ? 'center' : 'start');
+      } else {
+        node.style.setProperty('text-align', 'center');
+      }
+      appendInlineMarkdown(root, node, blockText, { ...inlineStyles, strong: `font-weight: 700; color: ${overlayInk};` });
+    } else {
+      const fitsNormal = fitsSingleCenteredLine(blockText, { fontSizePx: 16, letterSpacingPx: 1, containerWidthPx: 276 });
+      const fitsCompact = fitsNormal || fitsSingleCenteredLine(blockText, { fontSizePx: 14.5, letterSpacingPx: 0.4, containerWidthPx: 292 });
+      const fontSize = fitsNormal ? '16px' : '14.5px';
+      const letterSpacing = fitsNormal ? '1px' : '0.4px';
+      const padding = fitsNormal ? '6px 22px' : '6px 14px';
+      const radius = fitsCompact ? '999px' : '10px';
+      const capsuleAlign = fitsCompact ? 'center' : 'start';
+      if (!fitsCompact) node.style.setProperty('text-align', 'start');
+      const capsule = root.createElement('span');
+      capsule.setAttribute(
+        'style',
+        `display: inline-block; padding: ${padding}; border-radius: ${radius}; background-color: ${bpStyles.capsuleBg}; color: ${bpStyles.capsuleInk}; font-size: ${fontSize}; line-height: 1.4; font-weight: 700; letter-spacing: ${letterSpacing}; text-align: ${capsuleAlign};`,
+      );
+      appendInlineMarkdown(root, capsule, blockText, { ...inlineStyles, strong: `font-weight: 700; color: ${bpStyles.capsuleInk};` });
+      node.append(capsule);
+    }
+    if (sectionHeader.customStyle) {
+      applyStyleText(node, sectionHeader.customStyle);
+    }
+    return;
+  }
+
+  if (
+    node.style.getPropertyValue('text-align').trim() === 'center' &&
+    !fitsSingleCenteredLine(blockText, { fontSizePx: 16.5, letterSpacingPx: 0.8, containerWidthPx: 292 })
+  ) {
+    node.style.setProperty('text-align', 'start');
+  }
+
+  const h2Layout = sectionHeader.layout;
+  const numStr = formatSectionNumber(h2Index, sectionHeader.numbering, blockText);
+  const kickerLabel = [sectionHeader.kickerPrefix, numStr].filter(Boolean).join(' · ');
+
+  if (decor.sectionMode !== 'none') {
+    const h2Decor = buildH2PictorialDecor(root, bpStyles.key, h2Index, decor);
+    if (h2Decor) node.append(h2Decor);
+  }
+
+  const makeDecorTextSpan = (text: string, style: string) => {
+    const span = root.createElement('span');
+    span.setAttribute('data-xiumi-decor', 'true');
+    span.setAttribute('aria-hidden', 'true');
+    span.setAttribute('contenteditable', 'false');
+    span.setAttribute('style', style);
+    span.textContent = text;
+    return span;
+  };
+
+  if (h2Layout === 'stacked_center') {
+    if (sectionHeader.ornamentSvg) {
+      node.append(
+        importSvgFragment(
+          root,
+          'span',
+          {
+            'data-xiumi-decor': 'true',
+            'data-xiumi-role': 'blueprint-h2-ornament-wrap',
+            'aria-hidden': 'true',
+            contenteditable: 'false',
+            style: 'display: flex; align-items: center; justify-content: center; margin-bottom: 6px; pointer-events: none; user-select: none;',
+          },
+          sectionHeader.ornamentSvg,
+        ),
+      );
+    }
+    if (kickerLabel) {
+      node.append(
+        makeDecorTextSpan(
+          kickerLabel,
+          `display: block; margin-bottom: 4px; font-size: 11px; letter-spacing: 2px; color: ${palette.accent}; font-weight: 600;`,
+        ),
+      );
+    }
+    node.append(makeDecorTextSpan('·', `color: ${palette.accent}; font-weight: 400; margin: 0 8px;`));
+    appendInlineMarkdown(root, node, blockText, inlineStyles);
+    node.append(makeDecorTextSpan('·', `color: ${palette.accent}; font-weight: 400; margin: 0 8px;`));
+  } else if (h2Layout === 'stacked_left') {
+    if (sectionHeader.ornamentSvg || kickerLabel) {
+      const topRow = root.createElement('span');
+      topRow.setAttribute('data-xiumi-decor', 'true');
+      topRow.setAttribute('aria-hidden', 'true');
+      topRow.setAttribute('contenteditable', 'false');
+      topRow.setAttribute('style', 'display: flex; align-items: center; gap: 8px; margin-bottom: 5px; pointer-events: none; user-select: none;');
+      if (sectionHeader.ornamentSvg) {
+        topRow.append(
+          importSvgFragment(
+            root,
+            'span',
+            { 'data-xiumi-decor': 'true', 'aria-hidden': 'true', style: 'display: inline-flex; align-items: center;' },
+            sectionHeader.ornamentSvg,
+          ),
+        );
+      }
+      if (kickerLabel) {
+        topRow.append(
+          makeDecorTextSpan(
+            kickerLabel,
+            `font-size: 11.5px; letter-spacing: 1.8px; color: ${palette.accent}; font-weight: 600;`,
+          ),
+        );
+      }
+      node.append(topRow);
+    }
+    appendInlineMarkdown(root, node, blockText, inlineStyles);
+  } else if (h2Layout === 'split_rule') {
+    if (sectionHeader.ornamentSvg) {
+      node.append(
+        importSvgFragment(
+          root,
+          'span',
+          {
+            'data-xiumi-decor': 'true',
+            'data-xiumi-role': 'blueprint-h2-ornament-wrap',
+            'aria-hidden': 'true',
+            contenteditable: 'false',
+            style: 'display: flex; align-items: center; justify-content: center; margin-bottom: 6px; pointer-events: none; user-select: none;',
+          },
+          sectionHeader.ornamentSvg,
+        ),
+      );
+    }
+    if (kickerLabel) {
+      node.append(
+        makeDecorTextSpan(
+          kickerLabel,
+          `display: block; margin-bottom: 4px; font-size: 11px; letter-spacing: 2px; color: ${palette.accent}; font-weight: 600; text-align: center;`,
+        ),
+      );
+    }
+    const row = root.createElement('span');
+    row.setAttribute('style', 'display: flex; align-items: center; justify-content: center; gap: 12px;');
+    const ruleCss = `display: inline-block; flex-grow: 1; max-width: 56px; border-top: 1px solid ${palette.ruleColor};`;
+    row.append(makeDecorTextSpan('', ruleCss));
+    const titleSpan = root.createElement('span');
+    titleSpan.setAttribute('style', 'display: inline-block; line-height: 1.4;');
+    appendInlineMarkdown(root, titleSpan, blockText, inlineStyles);
+    row.append(titleSpan);
+    row.append(makeDecorTextSpan('', ruleCss));
+    node.append(row);
+  } else if (h2Layout === 'boxed_minimal') {
+    const box = root.createElement('span');
+    box.setAttribute(
+      'style',
+      `display: inline-flex; align-items: center; gap: 8px; padding: 6px 16px; border: 1px solid ${palette.ruleColor}; background-color: ${palette.surfaceBg}; border-radius: 6px; line-height: 1.4;`,
+    );
+    if (sectionHeader.ornamentSvg) {
+      box.append(
+        importSvgFragment(
+          root,
+          'span',
+          { 'data-xiumi-decor': 'true', 'aria-hidden': 'true', contenteditable: 'false', style: 'display: inline-flex; align-items: center;' },
+          sectionHeader.ornamentSvg,
+        ),
+      );
+    }
+    if (kickerLabel) {
+      box.append(
+        makeDecorTextSpan(
+          kickerLabel,
+          `font-size: 11.5px; letter-spacing: 1px; color: ${palette.accent}; font-weight: 700;`,
+        ),
+      );
+    }
+    appendInlineMarkdown(root, box, blockText, inlineStyles);
+    node.append(box);
+  } else {
+    if (sectionHeader.ornamentSvg) {
+      node.append(
+        importSvgFragment(
+          root,
+          'span',
+          { 'data-xiumi-decor': 'true', 'aria-hidden': 'true', contenteditable: 'false', style: 'display: inline-flex; align-items: center; margin-right: 8px; vertical-align: middle;' },
+          sectionHeader.ornamentSvg,
+        ),
+      );
+    }
+    if (kickerLabel) {
+      node.append(
+        makeDecorTextSpan(
+          kickerLabel,
+          `display: inline-block; margin-right: 8px; font-size: 12px; letter-spacing: 1.2px; color: ${palette.accent}; font-weight: 700;`,
+        ),
+      );
+    }
+    appendInlineMarkdown(root, node, blockText, inlineStyles);
+  }
+
+  if (sectionHeader.customStyle) {
+    applyStyleText(node, sectionHeader.customStyle);
+  }
+}
+
+function isDecorVisualBanner(el: Element | null): boolean {
+  if (!el) return false;
+  if (el.hasAttribute('data-xiumi-decor')) {
+    return Boolean(el.querySelector('img, svg') || el.tagName === 'IMG' || el.tagName === 'SVG');
+  }
+  return el.tagName === 'P' && DIVIDER_LINE_RE.test((el.textContent ?? '').trim());
+}
+
+function buildBlueprintImageBanner(
+  root: Document,
+  src: string,
+  role: string,
+  wrapperStyle: string,
+  imgStyle: string,
+): HTMLElement {
+  const sec = root.createElement('section');
+  sec.setAttribute('data-xiumi-decor', 'true');
+  sec.setAttribute('data-xiumi-comp', role);
+  sec.setAttribute('aria-hidden', 'true');
+  sec.setAttribute('contenteditable', 'false');
+  applyStyleText(sec, wrapperStyle);
+  const img = root.createElement('img');
+  img.setAttribute('data-xiumi-decor', 'true');
+  img.setAttribute('data-xiumi-role', role);
+  img.setAttribute('src', src);
+  img.setAttribute('alt', '');
+  applyStyleText(img, imgStyle);
+  sec.append(img);
+  return sec;
+}
+
+function assembleBlueprintArticleDom(
+  root: Document,
+  source: Element,
+  prevSource: Element | undefined,
+  document: PublicDocument,
+  blueprintInput: EditorialLayoutBlueprint,
+  options?: NormalizeXiumiOptions,
+): void {
+  const resolved = resolveAndSanitizeBlueprint(blueprintInput, document, options?.instruction);
+  const bpStyles = buildBlueprintStyles(resolved);
+  const effectivePresetKey = bpStyles.key;
+  const fallbackContextualStickers = selectContextualStickers(
+    `${document.title} ${options?.instruction ?? ''}`.trim(),
+    effectivePresetKey,
+  );
+  const explicitStickers = (options?.decor?.stickers?.length ? options.decor.stickers : resolved.decor.stickers ?? [])
+    .map(s => resolveStickerId(s))
+    .filter((s): s is XiumiStickerId => Boolean(s));
+  const decor: ResolvedXiumiDecor = {
+    heroMode: options?.decor?.heroMode ?? resolved.decor.heroMode,
+    sectionMode: options?.decor?.sectionMode ?? resolved.decor.sectionMode,
+    stickers: explicitStickers.length ? explicitStickers : fallbackContextualStickers,
+    quoteDecor: typeof options?.decor?.quoteDecor === 'boolean' ? options.decor.quoteDecor : resolved.decor.quoteDecor,
+  };
+
+  const output = root.createElement('article');
+  output.setAttribute('data-layout', 'blueprint');
+  output.setAttribute('data-archetype', resolved.archetype);
+  output.setAttribute('data-canvas-mode', resolved.canvasMode);
+  output.setAttribute('data-body-rhythm', resolved.bodyRhythm);
+  output.setAttribute('data-chapter-cards', resolved.chapterCards ? 'true' : 'false');
+  output.setAttribute('data-section-header-mode', resolved.sectionHeaderMode);
+  output.setAttribute('data-rhythm', resolved.rhythm);
+  output.setAttribute('data-masthead', resolved.masthead);
+  output.setAttribute('data-section-style', resolved.sectionStyle);
+  output.setAttribute('data-section-layout', resolved.sectionHeader.layout);
+  output.setAttribute('data-section-numbering', resolved.sectionHeader.numbering);
+  output.setAttribute('data-colophon-style', resolved.colophonStyle);
+  output.setAttribute(
+    'data-palette',
+    [resolved.palette.primary, resolved.palette.accent, resolved.palette.paperBg, resolved.palette.surfaceBg].join(','),
+  );
+  if (resolved.eyebrow) output.setAttribute('data-eyebrow', resolved.eyebrow);
+  output.setAttribute('data-hero-mode', decor.heroMode);
+  output.setAttribute('data-section-mode', decor.sectionMode);
+  output.setAttribute('data-stickers', decor.stickers.join(','));
+  if (!decor.quoteDecor) output.setAttribute('data-quote-decor', 'false');
+  output.setAttribute('class', `xiumi-preset-${effectivePresetKey}`);
+  applyStyleText(output, bpStyles.article);
+
+  if (resolved.artAssets?.hero?.src && safeImageSource(resolved.artAssets.hero.src)) {
+    output.append(
+      buildBlueprintImageBanner(
+        root,
+        resolved.artAssets.hero.src,
+        'blueprint-hero-img',
+        'margin: 0; padding: 0; line-height: 0; pointer-events: none; user-select: none;',
+        'display: block; width: 100%; max-width: 100%; height: auto;',
+      ),
+    );
+  } else if (resolved.heroArtSvg) {
+    output.append(
+      importSvgFragment(
+        root,
+        'section',
+        {
+          'data-xiumi-decor': 'true',
+          'data-xiumi-comp': 'blueprint-hero',
+          'aria-hidden': 'true',
+          contenteditable: 'false',
+          style: 'margin: 14px 0 8px 0; text-align: center; pointer-events: none; user-select: none;',
+        },
+        resolved.heroArtSvg,
+      ),
+    );
+  } else {
+    const heroStage = buildHeroPictorialStage(root, effectivePresetKey, decor);
+    if (heroStage) output.append(heroStage);
+  }
+
+  if (resolved.eyebrow) {
+    const eyebrowEl = root.createElement('p');
+    eyebrowEl.setAttribute('data-xiumi-decor', 'true');
+    eyebrowEl.setAttribute('aria-hidden', 'true');
+    eyebrowEl.setAttribute('contenteditable', 'false');
+    applyStyleText(eyebrowEl, bpStyles.eyebrow);
+    eyebrowEl.textContent = resolved.eyebrow;
+    output.append(eyebrowEl);
+  }
+
+  const title = root.createElement('h1');
+  applyStyleText(title, bpStyles.h1);
+  if (resolved.mastheadCustomStyle) applyStyleText(title, resolved.mastheadCustomStyle);
+  title.textContent = document.title;
+  output.append(title);
+
+  const existingFigures = collectExistingFigures(source, prevSource);
+  const llmImages = extractStandaloneLlmImages(source);
+  const figureSlots = resolveAllFigureSlots(document, options, existingFigures, llmImages, effectivePresetKey, false);
+  appendFiguresAfterIndex(root, output, figureSlots, -1, bpStyles.mutedInk);
+
+  const groupStarts = new Map<number, typeof resolved.groups[number]>();
+  for (const g of resolved.groups) groupStarts.set(g.startIndex, g);
+
+  const renderedNodes: HTMLElement[] = [];
+  let h2Count = 0;
+  let activeGroup: typeof resolved.groups[number] | null = null;
+  let activeGroupEl: HTMLElement | null = null;
+  let pendingGroupIndices: number[] = [];
+  let openCardEl: HTMLElement | null = null;
+
+  const closeOpenCard = () => {
+    if (openCardEl) {
+      output.append(openCardEl);
+      openCardEl = null;
+    }
+  };
+
+  const appendIntoCanvasOrCard = (el: HTMLElement) => {
+    if (resolved.chapterCards) {
+      if (!openCardEl) {
+        openCardEl = root.createElement('section');
+        openCardEl.setAttribute('data-xiumi-chapter-card', 'true');
+        applyStyleText(openCardEl, bpStyles.chapterCard);
+      }
+      openCardEl.append(el);
+    } else {
+      output.append(el);
+    }
+  };
+
+  const emitFiguresAt = (idx: number, forceCanvas = false) => {
+    for (const slot of figureSlots) {
+      if (slot.afterIndex === idx) {
+        const fig = buildBlueprintFigureNode(root, slot, bpStyles.mutedInk);
+        if (forceCanvas || !resolved.chapterCards) output.append(fig);
+        else appendIntoCanvasOrCard(fig);
+      }
+    }
+  };
+
+  const hasSectionArt = Boolean(resolved.chapterCards && resolved.artAssets?.section?.src && safeImageSource(resolved.artAssets.section.src));
+  const hasTransitionArt = Boolean(resolved.artAssets?.transition?.src && safeImageSource(resolved.artAssets.transition.src));
+  let transitionInserted = false;
+
+  const emitClosingTransition = () => {
+    if (hasTransitionArt && !transitionInserted && !isDecorVisualBanner(output.lastElementChild)) {
+      output.append(
+        buildBlueprintImageBanner(
+          root,
+          resolved.artAssets!.transition!.src,
+          'blueprint-transition-img',
+          'margin: 6px 14px 10px 14px; text-align: center; line-height: 0; pointer-events: none; user-select: none;',
+          'display: block; width: 100%; max-width: 100%; height: auto; border-radius: 10px;',
+        ),
+      );
+      transitionInserted = true;
+    }
+  };
+
+  for (let i = 0; i < document.blocks.length; i++) {
+    const startingGroup = groupStarts.get(i);
+    if (startingGroup && !activeGroup) {
+      if (startingGroup.kind === 'colophon') {
+        closeOpenCard();
+        emitClosingTransition();
+      }
+      activeGroup = startingGroup;
+      activeGroupEl = root.createElement('section');
+      activeGroupEl.setAttribute('data-xiumi-group', startingGroup.kind);
+      activeGroupEl.setAttribute('data-group-tone', startingGroup.tone);
+      if (startingGroup.label) activeGroupEl.setAttribute('data-group-label', startingGroup.label);
+      applyStyleText(activeGroupEl, buildGroupWrapperStyle(startingGroup, resolved));
+
+      if (startingGroup.kind === 'colophon' && !resolved.chapterCards && resolved.colophonOrnamentSvg) {
+        activeGroupEl.append(
+          importSvgFragment(
+            root,
+            'section',
+            {
+              'data-xiumi-decor': 'true',
+              'data-xiumi-role': 'blueprint-colophon-wrap',
+              'aria-hidden': 'true',
+              contenteditable: 'false',
+              style: 'margin: 0 0 8px 0; text-align: center; pointer-events: none; user-select: none;',
+            },
+            resolved.colophonOrnamentSvg,
+          ),
+        );
+      } else if (startingGroup.label && startingGroup.kind !== 'colophon') {
+        const labelEl = root.createElement('p');
+        labelEl.setAttribute('data-xiumi-decor', 'true');
+        labelEl.setAttribute('aria-hidden', 'true');
+        labelEl.setAttribute('contenteditable', 'false');
+        applyStyleText(labelEl, buildGroupLabelStyle(resolved.palette));
+        labelEl.textContent = startingGroup.label;
+        activeGroupEl.append(labelEl);
+      } else if (startingGroup.kind === 'pull_quote') {
+        const markEl = root.createElement('p');
+        markEl.setAttribute('data-xiumi-decor', 'true');
+        markEl.setAttribute('aria-hidden', 'true');
+        markEl.setAttribute('contenteditable', 'false');
+        applyStyleText(markEl, `margin: 0 0 6px 0; text-align: center; font-size: 20px; line-height: 1; color: ${resolved.palette.accent};`);
+        markEl.textContent = '“';
+        activeGroupEl.append(markEl);
+      } else if (startingGroup.kind === 'colophon' && !resolved.chapterCards && resolved.colophonStyle === 'seal_card') {
+        const colophonTag = root.createElement('p');
+        colophonTag.setAttribute('data-xiumi-decor', 'true');
+        colophonTag.setAttribute('aria-hidden', 'true');
+        colophonTag.setAttribute('contenteditable', 'false');
+        applyStyleText(colophonTag, `margin: 0 0 8px 0; text-align: center; font-size: 11px; letter-spacing: 2px; color: ${resolved.palette.accent};`);
+        colophonTag.textContent = '· 编 辑 部 落 款 ·';
+        activeGroupEl.append(colophonTag);
+      }
+      pendingGroupIndices = [];
+    }
+
+    // Markdown Pipe Table detection (inside prose/chapter card, not inside an explicit sub-group)
+    if (
+      !activeGroup &&
+      i + 1 < document.blocks.length &&
+      isTablePipeRow(document.blocks[i].text) &&
+      isTableSepRow(document.blocks[i + 1].text)
+    ) {
+      let tableEnd = i + 1;
+      while (tableEnd + 1 < document.blocks.length && isTablePipeRow(document.blocks[tableEnd + 1].text)) {
+        tableEnd++;
+      }
+      const tableEl = root.createElement('table');
+      applyStyleText(tableEl, bpStyles.table);
+      const thead = root.createElement('thead');
+      const tbody = root.createElement('tbody');
+      const headerCells = splitTableCells(document.blocks[i].text);
+      const colCount = Math.max(1, headerCells.length);
+
+      for (let r = i; r <= tableEnd; r++) {
+        const rowBlock = document.blocks[r];
+        const tr = root.createElement('tr');
+        tr.setAttribute('data-editorial-block', rowBlock.id);
+        if (r === i) {
+          for (const cellText of headerCells) {
+            const th = root.createElement('th');
+            applyStyleText(th, bpStyles.th);
+            appendInlineMarkdown(root, th, cellText, { strong: bpStyles.strongClean, em: bpStyles.em, code: bpStyles.code });
+            tr.append(th);
+          }
+          thead.append(tr);
+        } else if (r === i + 1 && isTableSepRow(rowBlock.text)) {
+          tr.setAttribute('style', 'height: 0; line-height: 0;');
+          const td = root.createElement('td');
+          td.setAttribute('colspan', String(colCount));
+          td.setAttribute('style', 'padding: 0; border: none; height: 0;');
+          tr.append(td);
+          tbody.append(tr);
+        } else {
+          const cells = splitTableCells(rowBlock.text);
+          for (let cIdx = 0; cIdx < colCount; cIdx++) {
+            const td = root.createElement('td');
+            applyStyleText(td, bpStyles.td);
+            appendInlineMarkdown(root, td, cells[cIdx] ?? '', { strong: bpStyles.strongBody, em: bpStyles.em, code: bpStyles.code });
+            tr.append(td);
+          }
+          tbody.append(tr);
+        }
+        renderedNodes.push(tr);
+      }
+      tableEl.append(thead, tbody);
+      appendIntoCanvasOrCard(tableEl);
+      for (let r = i; r <= tableEnd; r++) emitFiguresAt(r);
+      i = tableEnd;
+      continue;
+    }
+
+    const block = document.blocks[i];
+    const prevKind = document.blocks[i - 1]?.kind;
+    const nextKind = document.blocks[i + 1]?.kind;
+    const tag = blockTag(block);
+    if (tag === 'h2') {
+      h2Count++;
+      closeOpenCard();
+      if (h2Count === 2 && hasTransitionArt && !hasSectionArt && !isDecorVisualBanner(output.lastElementChild)) {
+        output.append(
+          buildBlueprintImageBanner(
+            root,
+            resolved.artAssets!.transition!.src,
+            'blueprint-transition-img',
+            'margin: 4px 14px 4px 14px; text-align: center; line-height: 0; pointer-events: none; user-select: none;',
+            'display: block; width: 100%; max-width: 100%; height: auto; border-radius: 10px;',
+          ),
+        );
+        transitionInserted = true;
+      }
+      if (hasSectionArt && !isDecorVisualBanner(output.lastElementChild)) {
+        const isOverlay = resolved.sectionHeaderMode === 'brush_overlay';
+        output.append(
+          buildBlueprintImageBanner(
+            root,
+            resolved.artAssets!.section!.src,
+            'blueprint-section-img',
+            `margin: ${isOverlay ? '18px 14px 0 14px' : '18px 14px 6px 14px'}; text-align: center; line-height: 0; pointer-events: none; user-select: none;`,
+            'display: inline-block; width: 280px; max-width: 82%; height: auto; border-radius: 8px;',
+          ),
+        );
+      }
+    }
+
+    const node = root.createElement(tag);
+    const baseStyle = computePresetBlockBaseStyle(bpStyles, tag, block.text, prevKind, nextKind, i >= document.blocks.length - 4);
+    if (baseStyle) applyStyleText(node, baseStyle);
+
+    const inlineStyles = {
+      strong: tag === 'p' ? bpStyles.strongBody : bpStyles.strongClean,
+      em: bpStyles.em,
+      code: bpStyles.code,
+    };
+
+    if (tag === 'h2') {
+      populateBlueprintH2Node(root, node, block.text, h2Count, resolved, bpStyles, decor, inlineStyles);
+    } else if (tag === 'p' && DIVIDER_LINE_RE.test(block.text.trim())) {
+      if (resolved.dividerSvg) {
+        node.append(
+          importSvgFragment(
+            root,
+            'span',
+            {
+              'data-xiumi-decor': 'true',
+              'data-xiumi-role': 'blueprint-divider-wrap',
+              'aria-hidden': 'true',
+              contenteditable: 'false',
+              style: 'display: flex; align-items: center; justify-content: center; margin-bottom: 6px; pointer-events: none; user-select: none;',
+            },
+            resolved.dividerSvg,
+          ),
+        );
+      } else if (decor.sectionMode !== 'none') {
+        node.append(buildDividerPictorialDecor(root, bpStyles.key, decor));
+      }
+      appendInlineMarkdown(root, node, block.text, inlineStyles);
+    } else if (activeGroup?.kind === 'pull_quote') {
+      appendInlineMarkdown(root, node, block.text, inlineStyles);
+    } else if (activeGroup?.kind === 'timeline' && tag === 'p') {
+      const dot = root.createElement('span');
+      dot.setAttribute('data-xiumi-decor', 'true');
+      dot.setAttribute('aria-hidden', 'true');
+      dot.setAttribute('contenteditable', 'false');
+      dot.setAttribute('style', `display:inline-block;width:6px;height:6px;border-radius:999px;background-color:${resolved.palette.accent};margin-right:10px;vertical-align:middle;`);
+      node.append(dot);
+      appendInlineMarkdown(root, node, block.text, inlineStyles);
+    } else {
+      populateBlockNode({
+        root,
+        node,
+        tag,
+        blockText: block.text,
+        preset: bpStyles,
+        h2Index: h2Count,
+        isFirstQuote: prevKind !== 'quote',
+        isLastQuote: nextKind !== 'quote',
+        decor,
+      });
+    }
+
+    if (activeGroup) {
+      const childStyle = buildGroupChildStyle(activeGroup, resolved, i - activeGroup.startIndex);
+      if (childStyle) applyStyleText(node, childStyle);
+    }
+
+    if (
+      tag === 'p' &&
+      activeGroup?.kind !== 'colophon' &&
+      !DIVIDER_LINE_RE.test(block.text.trim()) &&
+      !isBylineText(block.text, i >= document.blocks.length - 4)
+    ) {
+      const isPullQuote = activeGroup?.kind === 'pull_quote';
+      const wantsCenter = isPullQuote || (!activeGroup && resolved.bodyRhythm === 'poetic_center');
+      const centerOpts = isPullQuote
+        ? { fontSizePx: 16.5, letterSpacingPx: 0.8, containerWidthPx: 265 }
+        : { fontSizePx: 15.5, letterSpacingPx: 0.75, containerWidthPx: 285 };
+      if (wantsCenter && canCenterSingleLine(block.text, centerOpts)) {
+        node.style.setProperty('text-align', 'center');
+        node.style.setProperty('text-indent', '0');
+      } else {
+        node.style.setProperty('text-align', 'justify');
+        if (activeGroup?.kind !== 'timeline' && !isLabelPrefixedLine(block.text)) {
+          node.style.setProperty('text-indent', '2em');
+        } else {
+          node.style.setProperty('text-indent', '0');
+        }
+      }
+    }
+
+    node.setAttribute('data-editorial-block', block.id);
+    renderedNodes.push(node);
+
+    if (activeGroupEl && activeGroup) {
+      activeGroupEl.append(node);
+      pendingGroupIndices.push(i);
+      if (i === activeGroup.endIndex) {
+        if (activeGroup.kind === 'colophon') output.append(activeGroupEl);
+        else appendIntoCanvasOrCard(activeGroupEl);
+        for (const fIdx of pendingGroupIndices) {
+          emitFiguresAt(fIdx, activeGroup.kind === 'colophon');
+        }
+        activeGroup = null;
+        activeGroupEl = null;
+        pendingGroupIndices = [];
+      }
+    } else if (tag === 'h2') {
+      output.append(node);
+      emitFiguresAt(i);
+    } else if (tag === 'p' && isBylineText(block.text, i >= document.blocks.length - 4)) {
+      closeOpenCard();
+      emitClosingTransition();
+      output.append(node);
+      emitFiguresAt(i, true);
+    } else {
+      appendIntoCanvasOrCard(node);
+      emitFiguresAt(i);
+    }
+  }
+
+  closeOpenCard();
+  emitClosingTransition();
+
+  applyLayoutInstruction(output, title, renderedNodes, document.blocks, figureSlots, bpStyles, options?.instruction, {
+    skipCards: resolved.chapterCards || resolved.groups.some(g => g.kind !== 'colophon'),
+  });
+  syncH2PictorialAlignment(renderedNodes);
+  root.body.replaceChildren(output);
+}
+
 function assembleNormalizedArticleDom(
   root: Document,
   source: Element,
@@ -1432,10 +2163,21 @@ function assembleNormalizedArticleDom(
   document: PublicDocument,
   options?: NormalizeXiumiOptions,
 ): number {
+  const forcePreset = Boolean(options?.forcePreset);
+  const activeBlueprint =
+    options?.blueprint ??
+    (!forcePreset
+      ? extractBlueprintFromDom(source, document) ?? extractBlueprintFromDom(prevSource, document)
+      : null);
+
+  if (activeBlueprint) {
+    assembleBlueprintArticleDom(root, source, prevSource, document, activeBlueprint, options);
+    return 0;
+  }
+
   const presetKey = resolveOptionPresetKey(options, document.title);
   const effectivePresetKey: XiumiPresetKey = presetKey ?? 'editorial';
   const preset = presetKey ? presetStyles(presetKey) : undefined;
-  const forcePreset = Boolean(options?.forcePreset);
   const recolorOnly = forcePreset && hasExistingStyledContent && Boolean(preset) && !options?.instruction;
   const decor = resolveEffectiveDecorConfig(options, source, prevSource, document.title, effectivePresetKey);
 

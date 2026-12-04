@@ -1,3 +1,4 @@
+// Legacy v2 eval/replay harness only — not imported by production.
 import { callAI, type AIMessage } from './ai';
 import { prepareAgentContext } from './agentRuntime';
 import { createEditorialSession, hashText, type EditorialHandoff, type EditorialSession, type EditorialOutcome, type RunBudget } from './editorialTypes';

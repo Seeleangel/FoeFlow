@@ -1,4 +1,5 @@
 import { scoreDocumentsBM25, tokenizeChineseQuery } from '@/lib/articleSearch';
+import { getCachedEditorialProfile, loadActiveEditorialProfile } from '@/lib/editorialProfile';
 import { getAllUserArticles } from '@/lib/libraryStorage';
 import { BUILTIN_ARTICLES } from '@/lib/seedBuiltinArticles';
 import type { UserArticle } from '@/types';
@@ -32,7 +33,9 @@ const CORE_ECNU_LEXICON = [
 ];
 
 function isSignoffLine(line: string): boolean {
-  return /^(?:图|图片|摄影|文|文案|撰稿|编辑|美编|排版|审核|初审|复审|终审|来源|供稿)\s*[｜|：:]/.test(line.trim());
+  const trimmed = line.trim();
+  return /^(?:教育学部团委宣传媒体部|未来教育引领者(?:新媒体中心)?)$/.test(trimmed)
+    || /^(?:图|图片|摄影|文|文案|撰稿|编辑|美编|排版|审核|初审|复审|终审|指导教师|指导老师|来源|供稿)\s*[｜|：:]/.test(trimmed);
 }
 
 function isSubheadingParagraph(para: string): boolean {
@@ -110,16 +113,16 @@ function extractCloserSlices(pool: ArticleSample[]): string[] {
     }
     if (slices.length >= 2 && signoff) break;
   }
-  slices.push(signoff || '图｜…  文｜…  编辑｜…  审核｜…');
+  slices.push(signoff || '教育学部团委宣传媒体部 / 文案｜ / 排版｜ / 指导教师｜');
   return slices;
 }
 
 const styleProfileCache = new Map<string, DistilledStyleProfile>();
 
-function buildStyleCacheKey(sourcePool: ArticleSample[], normalizedTopic: string): string {
+function buildStyleCacheKey(sourcePool: ArticleSample[], normalizedTopic: string, lexicon: readonly string[]): string {
   const firstTitle = sourcePool[0]?.title ?? '';
   const lastTitle = sourcePool[sourcePool.length - 1]?.title ?? '';
-  return `${sourcePool.length}:${firstTitle}:${lastTitle}:${normalizedTopic}`;
+  return `${sourcePool.length}:${firstTitle}:${lastTitle}:${normalizedTopic}:${lexicon.slice(0, 6).join('|')}`;
 }
 
 function storeStyleCache(key: string, profile: DistilledStyleProfile): DistilledStyleProfile {
@@ -131,21 +134,24 @@ function storeStyleCache(key: string, profile: DistilledStyleProfile): Distilled
   return profile;
 }
 
-function buildDomainLexicon(topArticles: ArticleSample[]): string[] {
+function buildDomainLexicon(topArticles: ArticleSample[], lexiconPool: readonly string[]): string[] {
+  const baseLexicon = lexiconPool.length > 0 ? lexiconPool : CORE_ECNU_LEXICON;
   const corpusText = topArticles.map((a) => `${a.title}\n${a.content}`).join('\n');
   return [
-    ...CORE_ECNU_LEXICON.filter((term) => corpusText.includes(term)),
-    ...CORE_ECNU_LEXICON.filter((term) => !corpusText.includes(term)),
+    ...baseLexicon.filter((term) => corpusText.includes(term)),
+    ...baseLexicon.filter((term) => !corpusText.includes(term)),
   ].slice(0, 12);
 }
 
 export function distillStyleFromArticles(
   articles: ArticleSample[],
   queryOrTopic?: string,
+  customLexicon?: readonly string[],
 ): DistilledStyleProfile {
   const sourcePool = articles.length > 0 ? articles : BUILTIN_ARTICLES;
   const normalizedTopic = (queryOrTopic ?? '').trim();
-  const cacheKey = buildStyleCacheKey(sourcePool, normalizedTopic);
+  const activeLexicon = customLexicon?.length ? customLexicon : getCachedEditorialProfile().domainLexicon;
+  const cacheKey = buildStyleCacheKey(sourcePool, normalizedTopic, activeLexicon);
   const cached = styleProfileCache.get(cacheKey);
   if (cached) return cached;
 
@@ -168,7 +174,7 @@ export function distillStyleFromArticles(
     subheadingSlices: extractSubheadingSlices(fallbackScanPool),
     narrativeAndQuoteSlices: extractNarrativeSlices(fallbackScanPool),
     closerAndSignoffSlices: extractCloserSlices(fallbackScanPool),
-    domainLexicon: buildDomainLexicon(topArticles),
+    domainLexicon: buildDomainLexicon(topArticles, activeLexicon),
   });
 }
 
@@ -186,11 +192,12 @@ export function formatDistilledStylePrompt(profile: DistilledStyleProfile): stri
     `- 常用对仗小标题：${subheadings}`,
     `- 叙事与落款习惯：${narrative}${narrative && signoff ? '；' : ''}${signoff}`,
     `- 学部常用语汇：${lexicon}`,
-    '- 写作提示：请自然融入上述「未来教育引领者」的标题格局、开篇语感、四字/对仗小标题与文末落款；当前推文的具体届次、时间、地点、人名与人数以用户本轮提供的信息为准，不直接照搬往期范文中的具体日期与人名。',
+    '- 写作提示：请自然融入标题格局、开篇语感与四字对仗小标题；文末统一用「教育学部团委宣传媒体部 / 文案｜ / 排版｜ / 指导教师｜」且人名默认留空，届次时间地点等以本轮输入为准。',
   ].join('\n');
 }
 
 export async function loadDistilledStylePromptForTopic(topic: string): Promise<string> {
+  const activeProfile = await loadActiveEditorialProfile();
   let userArticles: UserArticle[] = [];
   try {
     userArticles = await getAllUserArticles();
@@ -198,5 +205,5 @@ export async function loadDistilledStylePromptForTopic(topic: string): Promise<s
     userArticles = [];
   }
   const articlePool = userArticles.length > 0 ? userArticles : BUILTIN_ARTICLES;
-  return formatDistilledStylePrompt(distillStyleFromArticles(articlePool, topic));
+  return formatDistilledStylePrompt(distillStyleFromArticles(articlePool, topic, activeProfile.domainLexicon));
 }

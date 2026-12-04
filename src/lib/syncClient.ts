@@ -5,7 +5,7 @@ const IDS: Record<string, string> = {
   user_articles: 'id', generated_drafts: 'id', audit_records: 'id', style_templates: 'id',
   golden_candidates: 'audit_id', analytics_events: 'event_id', agent_runs: 'run_id', settings: 'key',
 };
-const SETTING_KEYS = new Set(['modelName', 'brandColor', 'enabledAuditRules', 'hasSeenWelcome', 'pricingJson', 'agentRuntime']);
+const SETTING_KEYS = new Set(['modelName', 'brandColor', 'enabledAuditRules', 'hasSeenWelcome', 'pricingJson', 'agentRuntime', 'fastModelName', 'layoutModelName', 'editorialProfileMd']);
 const FORBIDDEN_SYNC_FIELDS = new Set(['apiKey', 'imapAuthCode', 'audit_draft', 'generator-session', 'imap_emails', 'account_id', 'accountId', 'workspace_id', 'workspaceId', 'authCode', 'password_hash', 'sealed_config']);
 const withoutForbiddenSyncFields = (data: Record<string, unknown>) => Object.fromEntries(Object.entries(data).filter(([key]) => !FORBIDDEN_SYNC_FIELDS.has(key)));
 
@@ -61,7 +61,7 @@ export async function syncWorkspace(db: Database, writer: Writer = operation => 
     writer(target => target.run('DELETE FROM sync_meta'));
     writer(target => target.run('INSERT INTO sync_meta (cursor,device_id,last_synced_at) VALUES (?,?,?)', [meta?.cursor ?? 0, deviceId, null]));
   }
-  const pending = db.prepare('SELECT * FROM sync_outbox ORDER BY row_id, mutation_id');
+  const pending = db.prepare('SELECT * FROM sync_outbox ORDER BY rowid ASC');
   const latest = new Map<string, { mutation_id: string; table_name: string; row_id: string; base_rev: number; data_json: string; deleted: number }>();
   const mutationIdsByRow = new Map<string, string[]>();
   while (pending.step()) {
@@ -128,38 +128,53 @@ export async function syncWorkspace(db: Database, writer: Writer = operation => 
 }
 
 function applyMirror(db: Database, table: string, rowId: string, rev: number, data: Record<string, unknown>, deleted: boolean, write: Writer, acknowledgedIds?: Set<string>, force = false): void {
-  let pending = false;
-  if (!force) {
-    const statement = db.prepare('SELECT mutation_id FROM sync_outbox WHERE table_name=? AND row_id=?', [table, rowId]);
-    try {
-      while (statement.step()) {
-        if (!acknowledgedIds?.has(String(statement.getAsObject().mutation_id))) { pending = true; break; }
-      }
-    } finally { statement.free(); }
-  }
-  if (!pending) {
-    const idKey = IDS[table];
-    if (!idKey) return;
+  const idKey = IDS[table];
+  if (!idKey) return;
+  const validCols: Set<string> = deleted
+    ? new Set()
+    : new Set((db.exec(`PRAGMA table_info("${table}")`)[0]?.values ?? []).map(row => String(row[1])));
+  write(target => {
+    let pending = false;
+    if (!force) {
+      const statement = target.prepare('SELECT mutation_id FROM sync_outbox WHERE table_name=? AND row_id=?', [table, rowId]);
+      try {
+        while (statement.step()) {
+          if (!acknowledgedIds?.has(String(statement.getAsObject().mutation_id))) { pending = true; break; }
+        }
+      } finally { statement.free(); }
+    }
+    if (pending) return;
     if (deleted) {
-      write(target => target.run(`DELETE FROM "${table}" WHERE ${idKey} = ?`, [rowId]));
+      target.run(`DELETE FROM "${table}" WHERE ${idKey} = ?`, [rowId]);
     } else {
-      const validCols = new Set(
-        (db.exec(`PRAGMA table_info("${table}")`)[0]?.values ?? []).map(row => String(row[1]))
+      const targetCols = new Set(
+        (target.exec(`PRAGMA table_info("${table}")`)[0]?.values ?? []).map(row => String(row[1]))
       );
-      const columns = Object.keys(data).filter(col => validCols.has(col));
+      const columns = Object.keys(data).filter(col => targetCols.has(col) || validCols.has(col));
       if (!columns.includes(idKey)) return;
       const sql = `INSERT OR REPLACE INTO "${table}" (${columns.map(column => `"${column}"`).join(',')}) VALUES (${columns.map(() => '?').join(',')})`;
-      write(target => { target.run(sql, columns.map(column => data[column] as SqlValue)); });
+      target.run(sql, columns.map(column => data[column] as SqlValue));
     }
-  }
-  write(target => target.run('INSERT OR REPLACE INTO sync_row_revs (table_name,row_id,rev,deleted) VALUES (?,?,?,?)', [table, rowId, rev, deleted ? 1 : 0]));
+    target.run('INSERT OR REPLACE INTO sync_row_revs (table_name,row_id,rev,deleted) VALUES (?,?,?,?)', [table, rowId, rev, deleted ? 1 : 0]);
+  });
 }
 
 export async function resolveConflict(db: Database, table: string, rowId: string, useLocal: boolean, writer: Writer = operation => operation(db)): Promise<void> {
   const conflict = one(db, 'SELECT cloud_rev,cloud_json FROM sync_conflicts WHERE table_name=? AND row_id=?', [table, rowId]) as unknown as { cloud_rev: number; cloud_json: string } | undefined;
   if (!conflict) return;
   if (useLocal) {
-    const localRow = one(db, 'SELECT base_rev,data_json,deleted FROM sync_outbox WHERE table_name=? AND row_id=? ORDER BY rowid DESC LIMIT 1', [table, rowId]);
+    const outboxStmt = db.prepare('SELECT mutation_id,base_rev,data_json,deleted FROM sync_outbox WHERE table_name=? AND row_id=? ORDER BY rowid ASC', [table, rowId]);
+    const acknowledgedIds = new Set<string>();
+    let localRow: { mutation_id: string; base_rev: number; data_json: string; deleted: number } | undefined;
+    try {
+      while (outboxStmt.step()) {
+        const row = outboxStmt.getAsObject() as unknown as { mutation_id: string; base_rev: number; data_json: string; deleted: number };
+        acknowledgedIds.add(String(row.mutation_id));
+        localRow = row;
+      }
+    } finally {
+      outboxStmt.free();
+    }
     if (!localRow) throw new Error('conflict_missing');
     const localDataJson = String(localRow.data_json ?? '{}');
     const localDeleted = Boolean(localRow.deleted);
@@ -168,8 +183,10 @@ export async function resolveConflict(db: Database, table: string, rowId: string
     const response = await request('/foeflow/sync/push', { batchId: batchId([table, rowId, String(conflict.cloud_rev), localDataJson]), deviceId, changes: [{ table, id: rowId, baseRev: conflict.cloud_rev, data: withoutForbiddenSyncFields(JSON.parse(localDataJson)), deleted: localDeleted, force: true }] });
     if (!response.ok) throw new Error('sync_resolve_failed');
     const result = await response.json() as SyncResponse;
-    for (const change of result.changes) applyMirror(db, change.table, change.id, change.rev, change.data, change.deleted, writer, undefined, true);
-    writer(target => target.run('DELETE FROM sync_outbox WHERE table_name=? AND row_id=?', [table, rowId]));
+    for (const mutationId of acknowledgedIds) {
+      writer(target => target.run('DELETE FROM sync_outbox WHERE mutation_id=?', [mutationId]));
+    }
+    for (const change of result.changes) applyMirror(db, change.table, change.id, change.rev, change.data, change.deleted, writer, acknowledgedIds, false);
   } else {
     const rawCloud = JSON.parse(conflict.cloud_json) as Record<string, unknown>;
     const isDeleted = !!rawCloud.__deleted;

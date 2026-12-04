@@ -183,4 +183,27 @@ describe('processEditorTurn shadow: invariants', () => {
     expect(p.turn.intent).toBe('instruction');
     expect(p.directiveMode).toBe('normal');
   });
+
+  it('routes model_mapped answers through authorization and decline normalization', () => {
+    const s = v3QuestionSession();
+    const batch = s.questionBatches[0] as QuestionBatch;
+    batch.items[0] = { ...batch.items[0], gapId: 'gap-auth', gapClass: 'authorization', subject: '肖像授权' };
+    const authItem = batch.items[0];
+    const factItem = batch.items[1];
+    const reply = '活动日期暂无法提供，照片不允许使用';
+    const denyIdx = reply.indexOf('不允许使用');
+    const deferIdx = reply.indexOf('无法提供');
+    const p = processEditorTurn(s, {
+      messageId: 'm-mapped',
+      text: reply,
+      receivedAt: at,
+      mappedAnswers: [
+        { gapId: authItem.gapId, quote: '不允许使用', start: denyIdx, end: denyIdx + 5 },
+        { gapId: factItem.gapId, quote: '无法提供', start: deferIdx, end: deferIdx + 4 },
+      ],
+    });
+    expect(p.answers.find(a => a.gapId === authItem.gapId)?.choice).toBe('deny');
+    expect(p.answers.find(a => a.gapId === factItem.gapId)?.choice).toBe('defer');
+    expect(p.decisions.find(d => d.gapId === authItem.gapId)?.kind).toBe('deny');
+  });
 });

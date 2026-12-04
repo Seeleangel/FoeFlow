@@ -26,9 +26,90 @@ const SYNC_IDS = Object.freeze({
   user_articles: 'id', generated_drafts: 'id', audit_records: 'id', style_templates: 'id',
   golden_candidates: 'audit_id', analytics_events: 'event_id', agent_runs: 'run_id', settings: 'key',
 });
-const SETTING_KEYS = new Set(['modelName', 'brandColor', 'enabledAuditRules', 'hasSeenWelcome', 'pricingJson', 'agentRuntime']);
+const SETTING_KEYS = new Set(['modelName', 'brandColor', 'enabledAuditRules', 'hasSeenWelcome', 'pricingJson', 'agentRuntime', 'fastModelName', 'layoutModelName', 'editorialProfileMd']);
 const FORBIDDEN_SYNC_KEYS = new Set(['apiKey', 'imapAuthCode', 'audit_draft', 'generator-session', 'imap_emails', 'account_id', 'accountId', 'workspace_id', 'workspaceId', 'authCode', 'password_hash', 'sealed_config']);
 const LOOPBACK_IPS = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
+
+const MAX_PROXY_IMAGE_BYTES = 10 * 1024 * 1024;
+
+function isBlockedImageHost(hostname) {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '').split('%')[0].replace(/\.+$/, '');
+  if (!host || host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) return true;
+  const isPrivateV4 = (a, b) => a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || a >= 224;
+  const ipVersion = isIP(host);
+  if (ipVersion === 4) {
+    const [a, b] = host.split('.').map(Number);
+    return isPrivateV4(a, b);
+  }
+  if (ipVersion === 6) {
+    const parts = host.split('::');
+    if (parts.length > 2) return true;
+    const parseGroups = (arr) => arr.flatMap((g) => {
+      if (g.includes('.')) {
+        const [a, b, c, d] = g.split('.').map(Number);
+        return [(a << 8) | b, (c << 8) | d];
+      }
+      return [parseInt(g, 16)];
+    });
+    const leftGroups = parts[0] ? parseGroups(parts[0].split(':')) : [];
+    const rightGroups = parts[1] ? parseGroups(parts[1].split(':')) : [];
+    const missing = 8 - (leftGroups.length + rightGroups.length);
+    if (missing < 0 || (parts.length === 1 && missing !== 0)) return true;
+    const words = [...leftGroups, ...Array(missing).fill(0), ...rightGroups];
+    if (words.slice(0, 7).every((w) => w === 0) && (words[7] === 0 || words[7] === 1)) return true;
+    if (words.slice(0, 5).every((w) => w === 0) && words[5] === 0xffff) {
+      return isPrivateV4(words[6] >> 8, words[6] & 0xff);
+    }
+    if ((words[0] & 0xfe00) === 0xfc00) return true;
+    if ((words[0] & 0xffc0) === 0xfe80) return true;
+    if ((words[0] & 0xff00) === 0xff00) return true;
+  }
+  return false;
+}
+
+async function fetchSafeImageAsBase64(rawUrl, modelFetch, parentSignal) {
+  let parsed;
+  try { parsed = new URL(rawUrl); } catch { return null; }
+  if (parsed.protocol !== 'https:' || isBlockedImageHost(parsed.hostname)) return null;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 12_000);
+  const onParentAbort = () => controller.abort();
+  parentSignal?.addEventListener('abort', onParentAbort, { once: true });
+  try {
+    if (parentSignal?.aborted) return null;
+    const res = await modelFetch(parsed.href, { method: 'GET', redirect: 'error', signal: controller.signal });
+    if (!res || !res.ok) return null;
+    const declaredLen = Number(res.headers?.get?.('content-length') || 0);
+    if (declaredLen > MAX_PROXY_IMAGE_BYTES) { controller.abort(); return null; }
+    let buf;
+    if (res.body && typeof res.body.getReader === 'function') {
+      const reader = res.body.getReader();
+      const chunks = [];
+      let total = 0;
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        total += value.byteLength;
+        if (total > MAX_PROXY_IMAGE_BYTES) {
+          await reader.cancel().catch(() => {});
+          return null;
+        }
+        chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
+      }
+      buf = Buffer.concat(chunks, total);
+    } else {
+      const ab = await res.arrayBuffer();
+      if (ab.byteLength > MAX_PROXY_IMAGE_BYTES) return null;
+      buf = Buffer.from(ab);
+    }
+    return buf.length > 0 ? buf.toString('base64') : null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+    parentSignal?.removeEventListener('abort', onParentAbort);
+  }
+}
 
 function clientIp(req) {
   const socketIp = req.socket?.remoteAddress || 'local';
@@ -75,6 +156,7 @@ export function createMailServer({ dbPath, key, origin, fetchMail = fetchInbox16
   let nextSweep = 0;
   let authInFlight = 0;
   let attachmentsInFlight = 0;
+  let largeBodiesInFlight = 0;
   const mailboxInFlight = new Set();
 
   function takeRate(key, count, window) {
@@ -186,23 +268,27 @@ export function createMailServer({ dbPath, key, origin, fetchMail = fetchInbox16
     }
   }
 
+  const MAX_ACCOUNT_SYNC_BYTES = 50 * 1024 * 1024;
   function syncPush(accountId, body) {
     if (typeof body.batchId !== 'string' || !/^[a-zA-Z0-9_-]{8,80}$/.test(body.batchId) || !Array.isArray(body.changes) || body.changes.length > 500 ||
         body.accountId !== undefined || body.account_id !== undefined || body.workspaceId !== undefined || body.workspace_id !== undefined ||
         (body.deviceId !== undefined && (typeof body.deviceId !== 'string' || !/^[a-zA-Z0-9_-]{8,80}$/.test(body.deviceId)))) fail(400, 'invalid_batch');
     const requestHash = digest(JSON.stringify(body.changes));
-    const cached = db.prepare('SELECT response_json,request_hash FROM sync_batches WHERE account_id=? AND batch_id=?').get(accountId, body.batchId);
-    if (cached) {
-      if (cached.request_hash !== requestHash) fail(409, 'batch_conflict');
-      try {
-        return JSON.parse(cached.response_json);
-      } catch {
-        fail(500, 'service_error');
-      }
-    }
-    const response = { batchId: body.batchId, changes: [], conflicts: [], copies: [], cursor: db.prepare('SELECT cursor FROM sync_state WHERE account_id=?').get(accountId)?.cursor ?? 0 };
     db.exec('BEGIN IMMEDIATE');
     try {
+      const cached = db.prepare('SELECT response_json,request_hash FROM sync_batches WHERE account_id=? AND batch_id=?').get(accountId, body.batchId);
+      if (cached) {
+        db.exec('COMMIT');
+        if (cached.request_hash !== requestHash) fail(409, 'batch_conflict');
+        try {
+          return JSON.parse(cached.response_json);
+        } catch {
+          fail(500, 'service_error');
+        }
+      }
+      const currentUsage = Number(db.prepare('SELECT COALESCE(SUM(LENGTH(CAST(data_json AS BLOB))), 0) AS total FROM sync_rows WHERE account_id=?').get(accountId)?.total ?? 0);
+      let projectedUsage = currentUsage;
+      const response = { batchId: body.batchId, changes: [], conflicts: [], copies: [], cursor: db.prepare('SELECT cursor FROM sync_state WHERE account_id=?').get(accountId)?.cursor ?? 0 };
       for (let change of body.changes) {
         const idKey = SYNC_IDS[change.table];
         if (!idKey || !change.data || typeof change.data !== 'object' || Array.isArray(change.data) || typeof change.id !== 'string' ||
@@ -215,7 +301,8 @@ export function createMailServer({ dbPath, key, origin, fetchMail = fetchInbox16
         if (Object.keys(change.data).some(key => FORBIDDEN_SYNC_KEYS.has(key) || !/^[a-zA-Z_][a-zA-Z0-9_]{0,63}$/.test(key))) fail(400, 'forbidden_field');
         if (change.data.source_type === 'built-in' || change.data.mode === 'generator-session') continue;
         const current = db.prepare('SELECT rev,cursor,data_json,deleted,device_id FROM sync_rows WHERE account_id=? AND table_name=? AND row_id=?').get(accountId, change.table, change.id);
-        const baseRev = current?.rev ?? 0;
+        let baseRev = current?.rev ?? 0;
+        let isUpdate = Boolean(current);
         const crossDeviceDraft = change.table === 'generated_drafts' && body.deviceId && current?.device_id && current.device_id !== body.deviceId;
         if (current && (baseRev !== change.baseRev || crossDeviceDraft) && !change.force) {
           if (change.table === 'analytics_events') continue;
@@ -230,16 +317,22 @@ export function createMailServer({ dbPath, key, origin, fetchMail = fetchInbox16
             const copy = { ...change.data, [idKey]: copyId };
             response.copies.push({ table: change.table, from: change.id, id: copyId, data: copy, deleted: Boolean(change.deleted) });
             change = { ...change, id: copyId, data: copy, baseRev: 0 };
+            baseRev = 0;
+            isUpdate = false;
           } else {
             response.conflicts.push({ table: change.table, id: change.id, cloud: JSON.parse(current.data_json), baseRev, deleted: Boolean(current.deleted) });
             continue;
           }
         }
+        const serialized = JSON.stringify(change.data);
+        const existingBytes = isUpdate ? Buffer.byteLength(current.data_json, 'utf8') : 0;
+        projectedUsage += Buffer.byteLength(serialized, 'utf8') - existingBytes;
+        if (projectedUsage > MAX_ACCOUNT_SYNC_BYTES) fail(413, 'storage_quota_exceeded');
         const cursor = ++response.cursor;
         const deleted = change.deleted ? 1 : 0;
         db.prepare(`INSERT INTO sync_rows (account_id,table_name,row_id,rev,cursor,data_json,deleted,updated_at,device_id) VALUES (?,?,?,?,?,?,?,?,?)
           ON CONFLICT(account_id,table_name,row_id) DO UPDATE SET rev=excluded.rev,cursor=excluded.cursor,data_json=excluded.data_json,deleted=excluded.deleted,updated_at=excluded.updated_at,device_id=excluded.device_id`)
-          .run(accountId, change.table, change.id, baseRev + 1, cursor, JSON.stringify(change.data), deleted, Date.now(), body.deviceId ?? null);
+          .run(accountId, change.table, change.id, baseRev + 1, cursor, serialized, deleted, Date.now(), body.deviceId ?? null);
         db.prepare('INSERT INTO sync_state (account_id,cursor) VALUES (?,?) ON CONFLICT(account_id) DO UPDATE SET cursor=excluded.cursor').run(accountId, cursor);
         response.changes.push({ table: change.table, id: change.id, rev: baseRev + 1, cursor, data: change.data, deleted: Boolean(deleted) });
       }
@@ -250,7 +343,7 @@ export function createMailServer({ dbPath, key, origin, fetchMail = fetchInbox16
       db.exec('COMMIT');
       return response;
     } catch (error) {
-      db.exec('ROLLBACK');
+      try { db.exec('ROLLBACK'); } catch { /* already committed or rolled back */ }
       throw error;
     }
   }
@@ -263,147 +356,171 @@ export function createMailServer({ dbPath, key, origin, fetchMail = fetchInbox16
     const reply = (status, body) => { res.writeHead(status); res.end(JSON.stringify(body)); };
     try {
       const path = req.url;
-      if (typeof path !== 'string' || (!path.startsWith(PREFIX) && !path.startsWith(MODEL_PREFIX) && !path.startsWith(SYNC_PREFIX) && !path.startsWith(RESEARCH_PREFIX))) fail(404, 'not_found');
+      if (typeof path !== 'string') fail(404, 'not_found');
+      const parsedUrl = new URL(path, 'http://localhost');
+      const pathname = parsedUrl.pathname;
+      if (!pathname.startsWith(PREFIX) && !pathname.startsWith(MODEL_PREFIX) && !pathname.startsWith(SYNC_PREFIX) && !pathname.startsWith(RESEARCH_PREFIX)) fail(404, 'not_found');
       if (!['GET', 'POST', 'DELETE'].includes(req.method)) fail(405, 'method_not_allowed');
       if (req.method !== 'GET' && req.headers.origin !== origin) fail(403, 'origin_denied');
-      const action = path.slice(PREFIX.length);
       const account = session(req);
 
       const expectedWorkspace = req.headers['x-foeflow-workspace'];
       if (expectedWorkspace && expectedWorkspace !== account?.workspace_id) fail(401, 'sign_in_required');
 
-      if (req.method === 'GET' && action === 'auth') {
-        if (!account) fail(401, 'sign_in_required');
-        res.writeHead(204);
-        return res.end();
-      }
-
-      if (req.method === 'GET' && action === 'session') {
-        if (account?.legacyToken) sessionCookie(res, account.legacyToken, Math.ceil((account.session_expires - Date.now()) / 1000));
-        return reply(200, {
-          username: account?.username ?? null,
-          workspaceId: account?.workspace_id ?? null,
-          email: account ? mailboxConfig(account)?.config.email ?? null : null,
-        });
-      }
-
-      if (req.method === 'POST' && (action === 'login' || action === 'register')) {
-        takeRate('auth:all', 48, 60_000);
-        const ip = clientIp(req);
-        takeRate('auth:ip:' + ip, 10, 60_000);
-        const body = await jsonBody(req);
-        const username = typeof body.username === 'string' ? body.username.trim().toLowerCase() : '';
-        const password = typeof body.password === 'string' ? body.password : '';
-        if (!/^[a-z0-9][a-z0-9_-]{2,31}$/.test(username) || password.length < 12 || password.length > 128) fail(400, 'invalid_login');
-        if (authInFlight >= 4) fail(429, 'slow_down');
-        authInFlight++;
-        try {
-          let id;
-          if (action === 'register') {
-            takeRate('signup:all', 80, 60 * 60_000);
-            takeRate('signup:ip:' + ip, 4, 60 * 60_000);
-            const passwordHash = await hashPassword(password);
-            const created = db.prepare(`INSERT INTO accounts (username,password_hash,workspace_id)
-              VALUES (?,?,?) ON CONFLICT(username) DO NOTHING RETURNING id`).get(username, passwordHash, randomBytes(16).toString('hex'));
-            if (!created) fail(409, 'username_taken');
-            id = created.id;
-          } else {
-            takeRate('auth:user:' + username, 10, 60_000);
-            const saved = db.prepare('SELECT id, password_hash FROM accounts WHERE username=?').get(username);
-            if (!await passwordMatches(password, saved?.password_hash)) fail(401, 'login_failed');
-            id = saved.id;
-          }
-          if (account) db.prepare('DELETE FROM sessions WHERE hash=?').run(account.session_hash);
-          startSession(res, id);
-          return reply(200, { username });
-        } finally {
-          authInFlight--;
+      if (pathname.startsWith(PREFIX)) {
+        const action = pathname.slice(PREFIX.length);
+        if (req.method === 'GET' && action === 'auth') {
+          if (!account) fail(401, 'sign_in_required');
+          res.writeHead(204);
+          return res.end();
         }
-      }
 
-      if (req.method === 'POST' && action === 'logout') {
-        if (account) db.prepare('DELETE FROM sessions WHERE hash=?').run(account.session_hash);
-        sessionCookie(res, '', 0);
-        return reply(200, { ok: true });
+        if (req.method === 'GET' && action === 'session') {
+          if (account?.legacyToken) sessionCookie(res, account.legacyToken, Math.ceil((account.session_expires - Date.now()) / 1000));
+          return reply(200, {
+            username: account?.username ?? null,
+            workspaceId: account?.workspace_id ?? null,
+            email: account ? mailboxConfig(account)?.config.email ?? null : null,
+          });
+        }
+
+        if (req.method === 'POST' && (action === 'login' || action === 'register')) {
+          takeRate('auth:all', 48, 60_000);
+          const ip = clientIp(req);
+          takeRate('auth:ip:' + ip, 10, 60_000);
+          const body = await jsonBody(req);
+          const username = typeof body.username === 'string' ? body.username.trim().toLowerCase() : '';
+          const password = typeof body.password === 'string' ? body.password : '';
+          if (!/^[a-z0-9][a-z0-9_-]{2,31}$/.test(username) || password.length < 12 || password.length > 128) fail(400, 'invalid_login');
+          if (authInFlight >= 4) fail(429, 'slow_down');
+          authInFlight++;
+          try {
+            let id;
+            if (action === 'register') {
+              takeRate('signup:all', 80, 60 * 60_000);
+              takeRate('signup:ip:' + ip, 4, 60 * 60_000);
+              const passwordHash = await hashPassword(password);
+              const created = db.prepare(`INSERT INTO accounts (username,password_hash,workspace_id)
+                VALUES (?,?,?) ON CONFLICT(username) DO NOTHING RETURNING id`).get(username, passwordHash, randomBytes(16).toString('hex'));
+              if (!created) fail(409, 'username_taken');
+              id = created.id;
+            } else {
+              takeRate('auth:user:' + username, 10, 60_000);
+              const saved = db.prepare('SELECT id, password_hash FROM accounts WHERE username=?').get(username);
+              if (!await passwordMatches(password, saved?.password_hash)) fail(401, 'login_failed');
+              id = saved.id;
+            }
+            if (account) db.prepare('DELETE FROM sessions WHERE hash=?').run(account.session_hash);
+            startSession(res, id);
+            return reply(200, { username });
+          } finally {
+            authInFlight--;
+          }
+        }
+
+        if (req.method === 'POST' && action === 'logout') {
+          if (account) db.prepare('DELETE FROM sessions WHERE hash=?').run(account.session_hash);
+          sessionCookie(res, '', 0);
+          return reply(200, { ok: true });
+        }
+
+        if (!account) fail(401, 'sign_in_required');
+
+        if (action === 'mailbox' && req.method === 'DELETE') {
+          if (mailboxInFlight.has(account.id)) fail(409, 'mailbox_busy');
+          db.prepare('DELETE FROM mailboxes WHERE account_id=?').run(account.id);
+          return reply(200, { ok: true });
+        }
+
+        if (action === 'mailbox' && req.method === 'POST') {
+          const body = await jsonBody(req);
+          const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+          const authCode = typeof body.authCode === 'string' ? body.authCode.trim() : '';
+          if (email.length > 120 || !/^[a-z0-9][a-z0-9._-]*@163\.com$/.test(email) ||
+              !/^[\x21-\x7e]{6,128}$/.test(authCode)) fail(400, 'invalid_mailbox');
+          const config = { email, authCode };
+          const inbox = await readMailbox(account, config, body.view === 'all' ? 1 : null, true);
+          if (!session(req)) fail(401, 'sign_in_required');
+          const sealed = sealMailbox(key, account.id, config);
+          saveMailbox(account, sealed);
+          return reply(200, { email, inbox: { ...inbox, mailboxVersion: digest(sealed) } });
+        }
+
+        if ((action === 'sync' || action === 'inbox') && req.method === 'POST') {
+          let page = null;
+          if (action === 'inbox') {
+            const body = await jsonBody(req);
+            if (!Number.isSafeInteger(body.page) || body.page < 1) fail(400, 'invalid_page');
+            page = body.page;
+          }
+          const mailbox = mailboxConfig(account);
+          if (!mailbox) fail(409, 'mailbox_required');
+          const inbox = await readMailbox(account, mailbox.config, page);
+          if (!session(req)) fail(401, 'sign_in_required');
+          return reply(200, { email: mailbox.config.email, inbox: { ...inbox, mailboxVersion: digest(mailbox.sealed) } });
+        }
+        if ((action === 'message' || action === 'attachment') && req.method === 'POST') {
+          const mailbox = mailboxConfig(account);
+          if (!mailbox) fail(409, 'mailbox_required');
+          const config = mailbox.config;
+          const body = await jsonBody(req);
+          const reference = messageReference(body, mailbox.sealed);
+          const authorized = () => !res.destroyed && mailboxConfig(account)?.sealed === mailbox.sealed;
+          if (action === 'message') {
+            const message = await runMailbox(account, 'read', () => openMail(config, reference, authorized));
+            if (!authorized()) fail(401, 'sign_in_required');
+            return reply(200, { message });
+          }
+          if (typeof body.part !== 'string' || body.part.length > 120 || !/^[1-9]\d*(?:\.[1-9]\d*)*$/.test(body.part)) fail(400, 'invalid_message');
+          await runMailbox(account, 'attachment', async () => {
+            const { bytes, name } = await fetchAttachment(config, { ...reference, part: body.part });
+            if (!authorized()) fail(401, 'sign_in_required');
+            const filename = encodeURIComponent(name).replace(/['()*]/g, (character) => '%' + character.charCodeAt(0).toString(16).toUpperCase());
+            res.setHeader('Content-Type', 'application/octet-stream');
+            res.setHeader('Content-Disposition', `attachment; filename="attachment"; filename*=UTF-8''${filename}`);
+            res.setHeader('Content-Length', bytes.length);
+            res.setTimeout(65_000, () => res.destroy());
+            res.writeHead(200);
+            res.end(bytes);
+            await finished(res, { cleanup: true }).catch(() => { /* Interrupted downloads do not leave data on disk. */ });
+          });
+          return;
+        }
+        fail(404, 'not_found');
       }
 
       if (!account) fail(401, 'sign_in_required');
 
-      if (action === 'mailbox' && req.method === 'DELETE') {
-        if (mailboxInFlight.has(account.id)) fail(409, 'mailbox_busy');
-        db.prepare('DELETE FROM mailboxes WHERE account_id=?').run(account.id);
-        return reply(200, { ok: true });
-      }
-
-      if (action === 'mailbox' && req.method === 'POST') {
-        const body = await jsonBody(req);
-        const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
-        const authCode = typeof body.authCode === 'string' ? body.authCode.trim() : '';
-        if (email.length > 120 || !/^[a-z0-9][a-z0-9._-]*@163\.com$/.test(email) ||
-            !/^[\x21-\x7e]{6,128}$/.test(authCode)) fail(400, 'invalid_mailbox');
-        const config = { email, authCode };
-        const inbox = await readMailbox(account, config, body.view === 'all' ? 1 : null, true);
-        if (!session(req)) fail(401, 'sign_in_required');
-        const sealed = sealMailbox(key, account.id, config);
-        saveMailbox(account, sealed);
-        return reply(200, { email, inbox: { ...inbox, mailboxVersion: digest(sealed) } });
-      }
-
-      if ((action === 'sync' || action === 'inbox') && req.method === 'POST') {
-        let page = null;
-        if (action === 'inbox') {
-          const body = await jsonBody(req);
-          if (!Number.isSafeInteger(body.page) || body.page < 1) fail(400, 'invalid_page');
-          page = body.page;
+      if (pathname.startsWith(SYNC_PREFIX)) {
+        const action = pathname.slice(SYNC_PREFIX.length);
+        const ip = clientIp(req);
+        if (req.method === 'GET' && action === 'pull') {
+          takeRate('sync:pull:' + account.id, 60, 60_000);
+          takeRate('sync:ip:' + ip, 90, 60_000);
+          return reply(200, syncPull(account.id, parsedUrl));
         }
-        const mailbox = mailboxConfig(account);
-        if (!mailbox) fail(409, 'mailbox_required');
-        const inbox = await readMailbox(account, mailbox.config, page);
-        if (!session(req)) fail(401, 'sign_in_required');
-        return reply(200, { email: mailbox.config.email, inbox: { ...inbox, mailboxVersion: digest(mailbox.sealed) } });
-      }
-      if ((action === 'message' || action === 'attachment') && req.method === 'POST') {
-        const mailbox = mailboxConfig(account);
-        if (!mailbox) fail(409, 'mailbox_required');
-        const config = mailbox.config;
-        const body = await jsonBody(req);
-        const reference = messageReference(body, mailbox.sealed);
-        const authorized = () => !res.destroyed && mailboxConfig(account)?.sealed === mailbox.sealed;
-        if (action === 'message') {
-          const message = await runMailbox(account, 'read', () => openMail(config, reference, authorized));
-          if (!authorized()) fail(401, 'sign_in_required');
-          return reply(200, { message });
+        if (req.method === 'POST' && action === 'push') {
+          takeRate('sync:push:' + account.id, 30, 60_000);
+          takeRate('sync:ip:' + ip, 90, 60_000);
+          if (largeBodiesInFlight >= 3) fail(429, 'slow_down');
+          largeBodiesInFlight++;
+          try {
+            const body = await jsonBody(req, 8 * 1024 * 1024);
+            return reply(200, syncPush(account.id, body));
+          } finally {
+            largeBodiesInFlight--;
+          }
         }
-        if (typeof body.part !== 'string' || body.part.length > 120 || !/^[1-9]\d*(?:\.[1-9]\d*)*$/.test(body.part)) fail(400, 'invalid_message');
-        await runMailbox(account, 'attachment', async () => {
-          const { bytes, name } = await fetchAttachment(config, { ...reference, part: body.part });
-          if (!authorized()) fail(401, 'sign_in_required');
-          const filename = encodeURIComponent(name).replace(/['()*]/g, (character) => '%' + character.charCodeAt(0).toString(16).toUpperCase());
-          res.setHeader('Content-Type', 'application/octet-stream');
-          res.setHeader('Content-Disposition', `attachment; filename="attachment"; filename*=UTF-8''${filename}`);
-          res.setHeader('Content-Length', bytes.length);
-          res.setTimeout(65_000, () => res.destroy());
-          res.writeHead(200);
-          res.end(bytes);
-          await finished(res, { cleanup: true }).catch(() => { /* Interrupted downloads do not leave data on disk. */ });
-        });
-        return;
-      }
-      if (path.startsWith(SYNC_PREFIX)) {
-        const action = path.slice(SYNC_PREFIX.length);
-        if (req.method === 'GET' && action.startsWith('pull')) return reply(200, syncPull(account.id, new URL(path, 'http://localhost')));
-        if (req.method === 'POST' && action === 'push') return reply(200, syncPush(account.id, await jsonBody(req, 20 * 1024 * 1024)));
         fail(404, 'not_found');
       }
-      if (path.startsWith('/foeflow/research/search')) {
+      if (pathname === '/foeflow/research/search') {
         if (req.method !== 'GET') fail(405, 'method_not_allowed');
         takeRate('research:account:' + account.id, 30, 60_000);
         takeRate('research:ip:' + clientIp(req), 60, 60_000);
-        const url = new URL(req.url || '/', 'http://localhost');
-        const q = (url.searchParams.get('q') || '').trim().slice(0, 200);
-        const focus = (url.searchParams.get('focus') || '').trim().slice(0, 100);
+        const q = (parsedUrl.searchParams.get('q') || '').trim().slice(0, 200);
+        const focus = (parsedUrl.searchParams.get('focus') || '').trim().slice(0, 100);
         if (!q) fail(400, 'missing_query');
-        const cacheKey = `${q}::${focus}`;
+        const cacheKey = `${account.id}::${q}::${focus}`;
         const cachedResearch = researchCache.get(cacheKey);
         if (cachedResearch && cachedResearch.expiresAt > Date.now()) {
           return reply(200, { query: q, results: cachedResearch.results });
@@ -507,7 +624,7 @@ export function createMailServer({ dbPath, key, origin, fetchMail = fetchInbox16
             results.push(
               { title: '华东师范大学教育学部「未来教育引领者」育人品牌矩阵', snippet: '以“追求卓越，引领未来”为核心精神，构建“影子校长”基础教育沉浸式研修、“五个一百”学生实践项目、“E生引领”党员先锋工程、“青蓝茶叙”辅导员工作室与“佛年教育学讲坛”等标志性品牌活动。', source: '教育学部知识库', url: '' },
               { title: '校园空间与学术传统锚点', snippet: '普陀校区文科大楼、文附楼218室、田家炳教育书院、丽娃河畔与孟宪承书院是教育学部团学活动、学术沙龙与读书会的常见举办场所；赓续刘佛年老校长等先贤教育文脉。', source: '教育学部知识库', url: '' },
-              { title: '「未来教育引领者」(ecnujyxz) 推文叙事范式', snippet: '标题常采用“栏目名 | 主标题”或四字对仗前缀；开篇点明育人立意并交代时间、地点与出席嘉宾；中段以凝练四字/七字小标题串联环节；文末升华“追求卓越，引领未来”并附“图｜… 文｜… 编辑｜… 审核｜…”署名。', source: '编辑部方法论', url: '' },
+              { title: '「未来教育引领者」(ecnujyxz) 推文叙事范式', snippet: '标题常采用“栏目名 | 主标题”或四字对仗前缀；开篇点明育人立意并交代时间、地点与出席嘉宾；中段以凝练四字/七字小标题串联环节；文末升华“追求卓越，引领未来”并附标准四行留空落款（教育学部团委宣传媒体部 / 文案｜ / 排版｜ / 指导教师｜，具体人名默认留空）。', source: '编辑部方法论', url: '' },
             );
           } else if (/感恩|致敬|守护者|师恩|同窗/.test(fullQuery)) {
             results.push(
@@ -540,39 +657,72 @@ export function createMailServer({ dbPath, key, origin, fetchMail = fetchInbox16
         }
         return reply(200, { query: q, results: finalResults });
       }
-      if (path.startsWith(MODEL_PREFIX)) {
-        const action = path.slice(MODEL_PREFIX.length);
+      if (pathname.startsWith(MODEL_PREFIX)) {
+        const action = pathname.slice(MODEL_PREFIX.length);
         if (req.method === 'GET' && action === 'config') {
-          return reply(200, { apiKey: modelApiKey || '' });
+          return reply(200, { configured: Boolean(modelApiKey) });
         }
         if (req.method !== 'POST') fail(405, 'method_not_allowed');
         if (!['chat/completions', 'images/generations'].includes(action)) fail(404, 'not_found');
         const activeApiKey = resolveApiKey(req);
         if (!activeApiKey) fail(503, 'model_not_configured');
         const ip = clientIp(req);
-        takeRate('model:account:' + account.id, 20, 60_000);
-        takeRate('model:ip:' + ip, 60, 60_000);
+        takeRate('model:account:' + account.id, 40, 60_000);
+        takeRate('model:ip:' + ip, 240, 60_000);
         req.setTimeout(120_000);
         res.setTimeout(120_000, () => res.destroy());
-        const body = await jsonBody(req, 20 * 1024 * 1024);
+        const isLargeBody = Number(req.headers['content-length'] || 0) > 1024 * 1024;
+        if (isLargeBody) {
+          if (largeBodiesInFlight >= 3) fail(429, 'slow_down');
+          largeBodiesInFlight++;
+        }
+        let body;
+        try {
+          body = await jsonBody(req, 20 * 1024 * 1024);
+        } finally {
+          if (isLargeBody) largeBodiesInFlight--;
+        }
         const upstreamController = new AbortController();
-        const upstream = await modelFetch('https://chat.ecnu.edu.cn/open/api/v1/' + action, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${activeApiKey}` },
-          body: JSON.stringify(body), signal: upstreamController.signal,
-        });
-        if (upstream.status < 200 || upstream.status >= 300) { upstreamController.abort(); return reply(upstream.status, { error: 'model_upstream_error' }); }
-        const contentType = upstream.headers?.get?.('content-type') || 'text/event-stream';
-        res.writeHead(upstream.status, { 'Content-Type': contentType, 'X-Accel-Buffering': 'no', 'Cache-Control': 'no-cache' });
-        if (!upstream.body) { upstreamController.abort(); return res.end(); }
-        const stream = Readable.fromWeb(upstream.body);
-        const disconnect = () => { upstreamController.abort(); stream.destroy(); };
+        const upstreamTimeout = setTimeout(() => upstreamController.abort(), 120_000);
+        let stream;
+        const disconnect = () => { upstreamController.abort(); stream?.destroy(); };
         req.once('aborted', disconnect);
         res.once('close', disconnect);
-        stream.on('error', disconnect);
-        stream.pipe(res);
-        await finished(res);
-        return;
+        try {
+          const upstream = await modelFetch('https://chat.ecnu.edu.cn/open/api/v1/' + action, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${activeApiKey}` },
+            body: JSON.stringify(body), signal: upstreamController.signal,
+          });
+          if (upstream.status < 200 || upstream.status >= 300) { upstreamController.abort(); return reply(upstream.status, { error: 'model_upstream_error' }); }
+          if (action === 'images/generations' && upstream.status === 200) {
+            const rawText = await upstream.text();
+            let parsed;
+            try { parsed = JSON.parse(rawText); } catch { parsed = null; }
+            if (parsed && typeof parsed === 'object' && Array.isArray(parsed.data)) {
+              const convertedData = await Promise.all(parsed.data.map(async (item) => {
+                if (!item || typeof item !== 'object' || item.b64_json || typeof item.url !== 'string') return item;
+                const b64 = await fetchSafeImageAsBase64(item.url, modelFetch, upstreamController.signal);
+                return b64 ? { ...item, b64_json: b64 } : item;
+              }));
+              return reply(200, { ...parsed, data: convertedData });
+            }
+            res.writeHead(200, { 'Content-Type': upstream.headers?.get?.('content-type') || 'application/json; charset=utf-8' });
+            return res.end(rawText);
+          }
+          const contentType = upstream.headers?.get?.('content-type') || 'text/event-stream';
+          res.writeHead(upstream.status, { 'Content-Type': contentType, 'X-Accel-Buffering': 'no', 'Cache-Control': 'no-cache' });
+          if (!upstream.body) { upstreamController.abort(); return res.end(); }
+          stream = Readable.fromWeb(upstream.body);
+          stream.on('error', disconnect);
+          stream.pipe(res);
+          await finished(res);
+          return;
+        } finally {
+          clearTimeout(upstreamTimeout);
+          req.off('aborted', disconnect);
+          res.off('close', disconnect);
+        }
       }
       fail(404, 'not_found');
     } catch (err) {

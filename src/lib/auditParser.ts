@@ -70,18 +70,24 @@ function repairUnescapedQuotes(json: string): string {
 }
 
 export function parseAuditResult(raw: string): AuditResult {
-  // 1. 兼容 coverage+issues 对象、原 issues 数组及 markdown 包装
-  const objectMatch = raw.trimStart().startsWith('{') ? raw.match(/\{[\s\S]*\}/) : raw.match(/\{\s*"coverage"[\s\S]*\}/);
-  const arrayMatch = raw.match(/\[[\s\S]*\]/);
-  const candidate = objectMatch ? objectMatch[0] : arrayMatch ? arrayMatch[0] : raw;
-
-  // 2. 清理 markdown 代码块标记
-  const cleaned = candidate
+  // 1. 先剥离 markdown 代码块标记，再提取 JSON 对象或数组
+  const unfenced = raw
     .replace(/```json\s*/gi, '')
-    .replace(/```\s*/gi, '')
+    .replace(/```\s*/g, '')
     .trim();
+  const objIdx = unfenced.indexOf('{');
+  const arrIdx = unfenced.indexOf('[');
+  let cleaned = unfenced;
+  if (arrIdx !== -1 && (objIdx === -1 || arrIdx < objIdx)) {
+    const arrayMatch = unfenced.match(/\[[\s\S]*\]/);
+    if (arrayMatch) cleaned = arrayMatch[0];
+  } else if (objIdx !== -1) {
+    const objectMatch = unfenced.match(/\{[\s\S]*\}/);
+    if (objectMatch) cleaned = objectMatch[0];
+  }
+  cleaned = cleaned.trim();
 
-  // 3. 解析 JSON，先尝试原样解析，失败后做引号修复再试
+  // 2. 解析 JSON，先尝试原样解析，失败后做引号修复再试
   let parsed: unknown;
   let parseStatus: 'ok' | 'degraded' = 'ok';
   try {
@@ -96,10 +102,11 @@ export function parseAuditResult(raw: string): AuditResult {
     }
   }
 
-  const items = Array.isArray(parsed) ? parsed : parsed && typeof parsed === 'object' && Array.isArray((parsed as { issues?: unknown }).issues) ? (parsed as { issues: Record<string, unknown>[] }).issues : undefined;
-  if (!items) {
+  const rawItems = Array.isArray(parsed) ? parsed : parsed && typeof parsed === 'object' && Array.isArray((parsed as { issues?: unknown }).issues) ? (parsed as { issues: unknown[] }).issues : undefined;
+  if (!rawItems) {
     return { issues: [], parseStatus: 'failed', rawResponse: raw };
   }
+  const items = rawItems.filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object' && !Array.isArray(item));
   const coverage = !Array.isArray(parsed) && Array.isArray((parsed as { coverage?: unknown }).coverage)
     ? (parsed as { coverage: Record<string, unknown>[] }).coverage.filter(item => item && typeof item === 'object').map(item => ({
       ruleId: typeof item.ruleId === 'string' && AUDIT_RULE_ID_SET.has(item.ruleId) ? item.ruleId : null,
@@ -108,21 +115,23 @@ export function parseAuditResult(raw: string): AuditResult {
     }))
     : undefined;
 
+  const toText = (value: unknown): string => (typeof value === 'string' ? value : value == null ? '' : String(value));
   let unknownValueCount = 0;
   const issues = withAuditIssueIds(items.map((item) => {
-    const severityKey = String(item.severity ?? '').toLowerCase();
-    const dimensionKey = String(item.dimension ?? '').toLowerCase();
+    const severityKey = toText(item.severity).toLowerCase();
+    const dimensionKey = toText(item.dimension).toLowerCase();
     const severity = SEVERITY_ALIASES[severityKey] ?? 'high';
     const dimension = DIMENSION_ALIASES[dimensionKey] ?? 'text';
     if (severityKey && !SEVERITY_ALIASES[severityKey]) unknownValueCount++;
     if (dimensionKey && !DIMENSION_ALIASES[dimensionKey]) unknownValueCount++;
+    const rawLocation = item.excerpt ?? item.location;
     return {
       dimension,
       severity,
       ruleId: typeof item.ruleId === 'string' && AUDIT_RULE_ID_SET.has(item.ruleId) ? item.ruleId : null,
-      message: item.message || '',
-      suggestion: item.suggestion || '',
-      location: item.excerpt ?? item.location,
+      message: toText(item.message),
+      suggestion: toText(item.suggestion),
+      location: rawLocation == null ? undefined : toText(rawLocation),
     };
   }));
   // 过滤掉自相矛盾的 issue（LLM 分析后确认无误但仍输出的条目）

@@ -8,6 +8,11 @@ const SAFE_SVG_TAGS = [
 const SAFE_SVG_ATTRS = [
   'data-xiumi-decor', 'data-xiumi-role', 'data-xiumi-comp',
   'data-hero-mode', 'data-section-mode', 'data-stickers', 'data-quote-decor',
+  'data-archetype', 'data-rhythm', 'data-masthead', 'data-section-style',
+  'data-section-layout', 'data-section-numbering',
+  'data-canvas-mode', 'data-body-rhythm', 'data-chapter-cards', 'data-section-header-mode', 'data-xiumi-chapter-card',
+  'data-colophon-style', 'data-palette', 'data-eyebrow',
+  'data-xiumi-group', 'data-group-label', 'data-group-tone',
   'aria-hidden', 'contenteditable',
   'viewBox', 'viewbox', 'xmlns', 'fill', 'fill-opacity', 'fill-rule',
   'stroke', 'stroke-width', 'stroke-linecap', 'stroke-linejoin', 'stroke-dasharray', 'stroke-opacity',

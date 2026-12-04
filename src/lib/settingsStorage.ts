@@ -1,6 +1,7 @@
 import { getDb } from '@/hooks/useDb';
 import type { AppSettings } from '@/types';
 import { setAgentRuntimeMode, type AgentRuntimeMode } from './agentRuntimeMode';
+import { setCachedEditorialProfileMd } from './editorialProfile';
 
 const DEFAULT_SETTINGS: AppSettings = {
   apiUrl: 'https://chat.ecnu.edu.cn/open/api/v1/chat/completions',
@@ -27,6 +28,9 @@ const DEFAULT_SETTINGS: AppSettings = {
   imapPollInterval: 5,
   pricingJson: '',
   agentRuntime: 'loop',
+  fastModelName: '',
+  layoutModelName: '',
+  editorialProfileMd: '',
 };
 
 export async function loadSettings(): Promise<AppSettings> {
@@ -50,8 +54,13 @@ export async function loadSettings(): Promise<AppSettings> {
   }
 
   const imapPollIntervalRaw = map.get('imapPollInterval');
-  await db.execute("DELETE FROM settings WHERE key = 'apiKey'");
+  if (map.has('apiKey') || map.has('imapAuthCode')) {
+    await db.execute("DELETE FROM settings WHERE key IN ('apiKey', 'imapAuthCode')");
+  }
   const imapPollInterval = imapPollIntervalRaw ? parseInt(imapPollIntervalRaw, 10) : DEFAULT_SETTINGS.imapPollInterval;
+
+  const editorialProfileMd = map.get('editorialProfileMd') ?? '';
+  setCachedEditorialProfileMd(editorialProfileMd);
 
   return {
     apiUrl: map.get('apiUrl') ?? DEFAULT_SETTINGS.apiUrl,
@@ -61,10 +70,13 @@ export async function loadSettings(): Promise<AppSettings> {
     enabledAuditRules,
     hasSeenWelcome: map.get('hasSeenWelcome') === 'true',
     imapEmail: map.get('imapEmail') ?? DEFAULT_SETTINGS.imapEmail,
-    imapAuthCode: map.get('imapAuthCode') ?? DEFAULT_SETTINGS.imapAuthCode,
+    imapAuthCode: '',
     imapPollInterval: Number.isNaN(imapPollInterval) ? DEFAULT_SETTINGS.imapPollInterval : imapPollInterval,
     pricingJson: map.get('pricingJson') ?? '',
     agentRuntime: map.get('agentRuntime') === 'legacy' ? 'legacy' : 'loop',
+    fastModelName: map.get('fastModelName') ?? '',
+    layoutModelName: map.get('layoutModelName') ?? '',
+    editorialProfileMd,
   };
 }
 
@@ -77,10 +89,12 @@ export async function saveSettings(settings: AppSettings): Promise<void> {
     ['enabledAuditRules', JSON.stringify(settings.enabledAuditRules)],
     ['hasSeenWelcome', settings.hasSeenWelcome ? 'true' : 'false'],
     ['imapEmail', settings.imapEmail ?? ''],
-    ['imapAuthCode', settings.imapAuthCode ?? ''],
     ['imapPollInterval', String(settings.imapPollInterval ?? 5)],
     ['pricingJson', settings.pricingJson ?? ''],
     ['agentRuntime', settings.agentRuntime ?? 'loop'],
+    ['fastModelName', settings.fastModelName ?? ''],
+    ['layoutModelName', settings.layoutModelName ?? ''],
+    ['editorialProfileMd', settings.editorialProfileMd ?? ''],
   ];
   for (const [key, value] of entries) {
     await db.execute(
@@ -90,6 +104,7 @@ export async function saveSettings(settings: AppSettings): Promise<void> {
     );
   }
   setAgentRuntimeMode(settings.agentRuntime ?? 'loop');
+  setCachedEditorialProfileMd(settings.editorialProfileMd);
 }
 
 export async function saveAgentRuntimeMode(mode: AgentRuntimeMode): Promise<void> {

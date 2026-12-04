@@ -109,6 +109,9 @@ export interface AppSettings {
   imapPollInterval?: number;
   pricingJson?: string;
   agentRuntime?: 'legacy' | 'loop';
+  fastModelName?: string;
+  layoutModelName?: string;
+  editorialProfileMd?: string;
 }
 
 export interface EmailMessage {

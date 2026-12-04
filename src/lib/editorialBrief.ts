@@ -1,3 +1,4 @@
+// Legacy v2 eval/replay harness only — not imported by production.
 import type { AIMessage } from './ai';
 import { hashText } from './editorialTypes';
 

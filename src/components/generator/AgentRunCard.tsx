@@ -1,7 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { AgentAnimatedIcon } from '@/components/ui/agent-animated-icon';
 import { MarkdownContent } from '@/components/ui/markdown-content';
 import { Message, MessageContent } from '@/components/ai-elements/message';
 import type { StreamToolCall, StreamChatResult } from '@/lib/streamChat';
@@ -14,8 +12,8 @@ import { EditorialFailureCard } from '@/components/generator/EditorialFailureCar
 import { QuestionBatchCard } from '@/components/generator/QuestionBatchCard';
 import type { StopAction } from '@/lib/editorialTypesV3';
 
-const LABELS: Record<string, string> = { search: '检索素材', web_search: '搜索调研', read: '读取素材', write: '撰写与修订', update_context: '整理上下文', audit: '审核', review: '交付检查', layout: '排版', ask: '追问', submit: '提交', decide: '决定下一步', preflight: '任务预检', extract: '提取信息', repair: '结构修复', mapping: '回答映射' };
-const icons: Record<string, typeof Search> = { search: Search, web_search: Search, read: FileText, write: FileText, update_context: FileText, audit: ScanText, review: ScanText, layout: LayoutList, ask: HelpCircle, submit: Send };
+const LABELS: Record<string, string> = { search: '检索素材', web_search: '搜索调研', read: '读取素材', write: '撰写与修订', edit_draft: '局部修订', update_context: '整理上下文', audit: '审核', review: '交付检查', layout: '排版', ask: '追问', submit: '提交', decide: '决定下一步', preflight: '任务预检', extract: '提取信息', repair: '结构修复', mapping: '回答映射' };
+const icons: Record<string, typeof Search> = { search: Search, web_search: Search, read: FileText, write: FileText, edit_draft: FileText, update_context: FileText, audit: ScanText, review: ScanText, layout: LayoutList, ask: HelpCircle, submit: Send };
 
 const CODE_LABELS: Record<string, string> = {
   candidate_updated: '已生成并更新候选稿',
@@ -24,6 +22,13 @@ const CODE_LABELS: Record<string, string> = {
   blocking_gaps: '缺少关键信息，转为追问',
   search_completed: '已检索工作台素材并萃取学部文风范式',
   search_empty: '已检索工作台范文库并萃取学部文风范式',
+  search_already_executed: '本轮已检索工作台素材，直接沿用结果',
+  web_search_already_executed: '本轮已调研主题背景，直接沿用结果',
+  write_already_executed: '本轮已完成正文撰写，直接沿用结果',
+  layout_already_executed: '本轮已完成排版生成，直接沿用结果',
+  layout_reused: '已沿用当前候选稿的现有秀米排版',
+  edit_draft_applied: '已完成精准局部修订',
+  doom_loop_detected: '检测到重复无进展步骤，已自动停止',
   research_completed: '已完成主题背景调研并注入上下文',
   source_loaded: '已提取文档重点段落并生成溯源凭证',
   source_reused: '已复用已读取的素材片段',
@@ -47,6 +52,7 @@ const formatCode = (code: string) => CODE_LABELS[code] ?? (code.startsWith('layo
 const TOOL_PHASES: Record<string, [string, string, string]> = {
   layout: ['解析文稿段落与标题层级…', '编排秀米版式、字阶与留白节奏…', '校验 HTML 白名单与正文完整性…'],
   write: ['梳理事实依据与任务约束…', '撰写结构化正文与章节段落…', '核对公开事实引用与篇幅要求…'],
+  edit_draft: ['定位候选稿目标段落与句子…', '应用精准局部增删改并重投排版…', '校验修订后段落完整性…'],
   audit: ['扫描正文错别字、标点与敏感词…', '核对通知要素与事实逻辑一致性…', '生成结构化审校问题与修改建议…'],
   review: ['比对正文与已核实事实依据…', '执行交付约束与语义判据核验…', '汇总交付门检查结论…'],
   search: ['检索工作台文章与范文库…', '匹配相关度与萃取学部文风切片…', '整理候选参考素材与表达范式…'],
@@ -60,6 +66,7 @@ const TRANSITION_HINTS: Record<string, [string, string]> = {
   web_search: ['正在融合主题调研背景与知识要点，准备起草正文…', '正在将调研素材转化为正文段落与细节…'],
   read: ['正在提炼所读文档的关键事实与段落要点…', '正在核对素材原文与写作要求…'],
   write: ['正在核对成稿结构并整理编辑回复…', '正在完成本轮成稿校验…'],
+  edit_draft: ['正在核对局部修订效果并整理编辑回复…', '正在确认段落衔接与排版同步…'],
   audit: ['正在汇总审核结果并研判修复方案…', '正在根据审校问题准备下一步处理…'],
   review: ['正在核对交付检查结论，准备下一步流转…', '正在同步审稿结论与版式状态…'],
   layout: ['正在完成版式校验与交付准备…', '正在同步秀米富文本预览…'],
@@ -122,7 +129,7 @@ function appendNonEmptyStringChip(value: unknown, prefix: string, suffix: string
 function extractParsedToolChips(name: string, parsed: Record<string, unknown>): string[] {
   const chips: string[] = [];
   if (name === 'layout') appendNonEmptyStringChip(parsed.style, '风格：', '', chips);
-  if (name === 'write') appendParsedWriteChips(parsed, chips);
+  if (name === 'write' || name === 'edit_draft') appendParsedWriteChips(parsed, chips);
   if (name === 'search') appendNonEmptyStringChip(parsed.query, '“', '”', chips);
   if (name === 'web_search') {
     appendNonEmptyStringChip(parsed.query, '关键词：', '', chips);
@@ -142,7 +149,7 @@ function extractToolParamChips(name: string, rawArgs: string): string[] {
       return extractParsedToolChips(name, parsed);
     }
   } catch {
-    if (name === 'write' && rawArgs) {
+    if ((name === 'write' || name === 'edit_draft') && rawArgs) {
       const chips: string[] = [];
       appendPartialWriteChips(rawArgs, chips);
       return chips;
@@ -168,7 +175,15 @@ function findActiveToolCall(timeline?: AgentRunEvent[]): { id?: string; name: st
   return undefined;
 }
 
-function ActiveToolStep({ call, startedAt }: { call: { name: string; arguments: string }; startedAt?: number }) {
+function ActiveToolStep({
+  call,
+  startedAt,
+  liveProgress,
+}: {
+  call: { name: string; arguments: string };
+  startedAt?: number;
+  liveProgress?: { label?: string; chars?: number };
+}) {
   const [elapsedMs, setElapsedMs] = useState(() => {
     const anchor = startedAt && Number.isFinite(startedAt) ? startedAt : Date.now();
     return Math.max(0, Date.now() - anchor);
@@ -185,6 +200,7 @@ function ActiveToolStep({ call, startedAt }: { call: { name: string; arguments: 
   else if (elapsedMs < 6000) phaseIdx = 1;
   const Icon = icons[call.name] ?? Wrench;
   const chips = extractToolParamChips(call.name, call.arguments);
+  const progressText = liveProgress?.label || phases[phaseIdx];
   return (
     <li className="motion-surface-enter py-2.5 text-sm">
       <div className="flex flex-wrap items-center gap-2">
@@ -207,7 +223,7 @@ function ActiveToolStep({ call, startedAt }: { call: { name: string; arguments: 
             return <span key={idx} className={`h-1.5 rounded-full transition-all duration-300 ${dotClass}`} />;
           })}
         </span>
-        <span className="agent-text-shimmer text-xs text-stone-600">{phases[phaseIdx]}</span>
+        <span className="agent-text-shimmer text-xs text-stone-600">{progressText}</span>
       </div>
     </li>
   );
@@ -227,7 +243,7 @@ function Step({ event, index, onOpenWorkspace }: { event: ToolResult; index: num
         <div className="flex flex-wrap items-center gap-2">
           <span className="font-medium text-stone-800">{LABELS[event.tool] ?? event.tool}</span>
           <span className={failed ? 'text-red-700' : 'text-stone-500'}>{stepStatusLabel}</span>
-          {(event.tool === 'write' || event.tool === 'layout') && isDone && onOpenWorkspace && (
+          {(event.tool === 'write' || event.tool === 'edit_draft' || event.tool === 'layout') && isDone && onOpenWorkspace && (
             <button type="button" onClick={() => onOpenWorkspace('preview')} className="ml-auto shrink-0 text-xs font-medium text-red-700 transition-colors hover:text-red-800 hover:underline underline-offset-4">查看预览</button>
           )}
           {event.tool === 'audit' && (event.status === 'progress' || event.code === 'audit_reused') && onOpenWorkspace && (
@@ -342,9 +358,9 @@ function CompletedTimelineItem({
   const isDone = result.status === 'progress' || result.code === 'search_empty' || result.code === 'source_reused';
   const desc = result.tool === 'audit' && result.audit ? `已完成稿件审核 · ${result.audit.issues.length} 条问题` : formatCode(result.code);
   return (
-    <li className="motion-surface-enter py-2 text-sm">
+    <li className="agent-step-enter py-2 text-sm">
       <div className="flex items-center gap-2">
-        <CheckCircle2 className={`h-4 w-4 ${isDone ? 'text-green-700' : 'text-amber-700'}`} />
+        <CheckCircle2 className={`agent-check-pop h-4 w-4 ${isDone ? 'text-green-700' : 'text-amber-700'}`} />
         <span className="font-medium">{LABELS[result.tool] ?? result.tool}</span>
         <span className={isDone ? 'text-stone-500' : 'text-amber-700'}>{isDone ? '已完成' : '未执行'}</span>
         <StepWorkspaceButton tool={result.tool} status={result.status} code={result.code} isDone={isDone} onOpenWorkspace={onOpenWorkspace} />
@@ -387,6 +403,53 @@ function filterVisibleToolEvents(toolEvents: AgentRunEvent[]): AgentRunEvent[] {
   });
 }
 
+function findLatestToolProgressByStage(events: AgentRunEvent[]): Map<string, { label?: string; chars?: number }> {
+  const progressByStage = new Map<string, { label?: string; chars?: number }>();
+  for (const event of events) {
+    if (event.type !== 'tool.progress') continue;
+    const p = event.payload as { stage?: string; label?: string; chars?: number } | undefined;
+    if (p?.stage) {
+      progressByStage.set(p.stage, { label: p.label, chars: p.chars });
+    }
+  }
+  return progressByStage;
+}
+
+function extractPreToolNarration(events?: AgentRunEvent[]): string {
+  if (!events?.length) return '';
+  let lastToolIdx = -1;
+  for (let i = events.length - 1; i >= 0; i--) {
+    if (events[i].type === 'tool.start' || events[i].type === 'tool.end') {
+      lastToolIdx = i;
+      break;
+    }
+  }
+  if (lastToolIdx < 0) return '';
+  return events
+    .slice(0, lastToolIdx)
+    .filter(e => e.type === 'text.delta')
+    .map(e => (e.payload as { text?: string }).text ?? '')
+    .join('')
+    .trim();
+}
+
+function hasCompletedToolInRun(
+  tools: string[],
+  events: ToolResult[],
+  timeline?: AgentRunEvent[],
+): boolean {
+  if (events.some(e => tools.includes(e.tool) && (e.status === 'progress' || e.code === 'audit_reused'))) {
+    return true;
+  }
+  return Boolean(
+    timeline?.some(e => {
+      if (e.type !== 'tool.end') return false;
+      const r = (e.payload as { result?: { tool?: string; status?: string; code?: string } })?.result;
+      return Boolean(r?.tool && tools.includes(r.tool) && (r.status === 'progress' || r.code === 'audit_reused'));
+    }),
+  );
+}
+
 function TimelineSteps({
   events,
   stopped,
@@ -402,7 +465,8 @@ function TimelineSteps({
   runStartedAt?: number;
   onOpenWorkspace?: (tab: 'preview' | 'audit' | 'check') => void;
 }) {
-  const toolEvents = events.filter(event => event.type !== 'run.end' && event.type !== 'text.delta');
+  const toolEvents = events.filter(event => event.type !== 'run.end' && event.type !== 'text.delta' && event.type !== 'tool.progress');
+  const progressByStage = findLatestToolProgressByStage(events);
   const isRunActive = Boolean(active && !stopped && !events.some(e => e.type === 'run.end'));
   if (!toolEvents.length) {
     if (isRunActive && !hasStreamingText) {
@@ -423,7 +487,7 @@ function TimelineSteps({
       {visibleEvents.map(event => {
         if (event.type === 'tool.start') {
           const { call, startedAt } = event.payload as { call: { name: string; arguments: string }; startedAt?: number };
-          if (isRunActive) return <ActiveToolStep key={event.seq} call={call} startedAt={startedAt} />;
+          if (isRunActive) return <ActiveToolStep key={event.seq} call={call} startedAt={startedAt} liveProgress={progressByStage.get(call.name)} />;
           return (
             <li key={event.seq} className="py-2 text-sm">
               <div className="flex items-center gap-2">
@@ -492,7 +556,7 @@ function resolveCardStage(
   return '准备中';
 }
 
-function HeaderStatusIcon({
+function CapsuleLeadingIndicator({
   streamInterrupted,
   active,
   report,
@@ -501,11 +565,32 @@ function HeaderStatusIcon({
   active: boolean;
   report?: RunReport;
 }) {
-  if (streamInterrupted) return <AlertCircle className="h-4 w-4 text-amber-600" />;
-  if (active) return <AgentAnimatedIcon variant="header" active className="size-5" />;
-  if (report?.stop) return <AlertCircle className="h-4 w-4 text-red-600" />;
-  if (report?.outcome === 'ready') return <CheckCircle2 className="h-4 w-4 text-green-700" />;
-  return <Clock3 className="h-4 w-4 text-stone-500" />;
+  if (streamInterrupted) return <AlertCircle className="h-3.5 w-3.5 shrink-0 text-amber-600" />;
+  if (active && !report?.stop) {
+    return (
+      <span className="relative flex size-2.5 shrink-0" aria-hidden="true">
+        <span className="agent-orb-pulse absolute inline-flex h-full w-full rounded-full bg-red-600" />
+        <span className="relative inline-flex size-2.5 rounded-full bg-red-600" />
+      </span>
+    );
+  }
+  if (report?.stop) return <AlertCircle className="h-3.5 w-3.5 shrink-0 text-red-600" />;
+  if (report?.outcome === 'ready' || !report) return <CheckCircle2 className="agent-check-pop h-3.5 w-3.5 shrink-0 text-green-700" />;
+  return <Clock3 className="h-3.5 w-3.5 shrink-0 text-stone-500" />;
+}
+
+function formatCapsuleDuration(active: boolean, runStartedAt?: number, report?: RunReport): string | undefined {
+  if (active && runStartedAt && Number.isFinite(runStartedAt)) {
+    return `${Math.max(0, (Date.now() - runStartedAt) / 1000).toFixed(1)}s`;
+  }
+  if (report?.startedAt && report?.endedAt) {
+    const startMs = Date.parse(report.startedAt);
+    const endMs = Date.parse(report.endedAt);
+    if (Number.isFinite(startMs) && Number.isFinite(endMs) && endMs >= startMs) {
+      return `${((endMs - startMs) / 1000).toFixed(1)}s`;
+    }
+  }
+  return undefined;
 }
 
 function FallbackRunBody({
@@ -549,15 +634,25 @@ function FallbackRunBody({
 
 export default function AgentRunCard({ report, timeline, events, active, candidateRevision, onStopAction, retryBlockedReason, streamingText, streamToolCalls = [], streamInterrupted, onStreamRetry, onStreamStop, activeBatch, questionDisabled, questionProcessing, onQuestionSubmit, onOpenWorkspace }: Props) {
   const hasFailedEvent = events.some(e => e.status === 'failed' || e.status === 'rejected');
-  const shouldKeepOpen = active || hasFailedEvent || (events.length > 0 && !activeBatch);
+  const shouldKeepOpen = Boolean(active || hasFailedEvent);
   const [open, setOpen] = useState(shouldKeepOpen);
   const userToggled = useRef(false);
-  const wasActive = useRef(active);
   useEffect(() => {
-    if (active) setOpen(true);
-    else if (!userToggled.current) setOpen(shouldKeepOpen);
-    wasActive.current = active;
-  }, [active, report, shouldKeepOpen]);
+    if (active) {
+      if (!userToggled.current) setOpen(true);
+    } else if (!userToggled.current) {
+      setOpen(hasFailedEvent);
+    }
+  }, [active, hasFailedEvent]);
+
+  const runStartedAt = report?.startedAt ? Date.parse(report.startedAt) : undefined;
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    if (!active || !runStartedAt || !Number.isFinite(runStartedAt) || streamInterrupted || report?.stop) return;
+    const timer = window.setInterval(() => setTick(v => (v + 1) % 10_000), 200);
+    return () => window.clearInterval(timer);
+  }, [active, runStartedAt, streamInterrupted, report?.stop]);
+
   const latest = events[events.length - 1];
   const activeTool = active ? findActiveToolCall(timeline) : undefined;
   const completedCount = events.length || (timeline ? timeline.filter(e => e.type === 'tool.end').length : 0);
@@ -565,27 +660,70 @@ export default function AgentRunCard({ report, timeline, events, active, candida
   const stage = resolveCardStage(active, activeTool, latest, report);
   const hasStreamingText = Boolean(streamingText && streamingText.trim());
   const runEnded = Boolean(timeline?.some(e => e.type === 'run.end'));
-  const runStartedAt = report?.startedAt ? Date.parse(report.startedAt) : undefined;
   const isTransitioning = Boolean(active && !runEnded && !streamInterrupted && !report?.stop && !activeTool && !hasStreamingText);
   const transitionBadge = completedCount > 0 ? `思考与衔接 · 已完成 ${completedCount} 步` : '正在分析需求 · 准备中';
   let badgeLabel = `${stage} · ${completedCount} 步`;
   if (activeTool) badgeLabel = `${stage} · 第 ${completedCount + 1} 步`;
   else if (isTransitioning) badgeLabel = transitionBadge;
-  const liveReply = streamingText;
+
+  const progressByStage = timeline ? findLatestToolProgressByStage(timeline) : new Map();
+  const activeLiveProgress = activeTool ? progressByStage.get(activeTool.name) : undefined;
+  const capsuleText = activeLiveProgress?.label || badgeLabel;
+  const durationLabel = formatCapsuleDuration(active && !streamInterrupted && !report?.stop, runStartedAt, report);
+  const interleavedNarration = extractPreToolNarration(timeline);
+  const narrationToShow = streamingText || interleavedNarration;
+  const canOpenPreview = Boolean(onOpenWorkspace) && !active && hasCompletedToolInRun(['write', 'edit_draft', 'layout'], events, timeline);
+  const canOpenAudit = Boolean(onOpenWorkspace) && !active && hasCompletedToolInRun(['audit'], events, timeline);
+
   return (
-    <section aria-label="Agent 运行轨迹" className="rounded-xl border border-stone-200 bg-white">
+    <section aria-label="Agent 运行轨迹" className="space-y-2">
       <span className="sr-only" aria-live="polite">Agent {status}，{stage}</span>
-      {liveReply && <Message from="assistant" className="max-w-full border-b border-stone-100 px-3.5 py-3"><MessageContent className="text-sm leading-6 text-stone-800"><MarkdownContent content={liveReply} isAnimating={active} /></MessageContent></Message>}
-      {active && onStreamStop && <Button variant="ghost" size="sm" className="mb-2 ml-3" onClick={onStreamStop}>停止生成</Button>}
+      {narrationToShow && (
+        <Message from="assistant" className="agent-step-enter mr-auto max-w-full">
+          <MessageContent className="text-[15px] leading-7 text-stone-800">
+            <MarkdownContent content={narrationToShow} isAnimating={active} />
+          </MessageContent>
+        </Message>
+      )}
       <Tool open={open} onOpenChange={value => { userToggled.current = true; setOpen(value); }} className="mb-0 border-0 bg-transparent shadow-none">
-        <CollapsibleTrigger className="flex w-full items-center gap-2 px-3.5 py-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500">
-          <HeaderStatusIcon streamInterrupted={streamInterrupted} active={active} report={report} />
-          <span className="text-sm font-medium text-stone-900">Agent · {status}</span>
-          <Badge variant="outline" className="ml-auto text-xs font-normal tabular-nums">{badgeLabel}</Badge>
-          <ChevronDown className={`h-4 w-4 text-stone-500 transition-transform duration-160 ${open ? 'rotate-180' : ''} motion-reduce:transition-none`} />
-        </CollapsibleTrigger>
+        <div className="flex flex-wrap items-center gap-2">
+          <CollapsibleTrigger className="inline-flex max-w-full items-center gap-2 rounded-full border border-stone-200/90 bg-white px-3 py-1.5 text-left text-xs shadow-[0_1px_2px_rgb(28_25_23/4%)] transition-colors hover:border-red-300/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500">
+            <CapsuleLeadingIndicator streamInterrupted={streamInterrupted} active={active} report={report} />
+            <span className="sr-only">Agent · {status}</span>
+            <span className={active && !streamInterrupted && !report?.stop ? 'agent-text-shimmer truncate font-medium' : 'truncate font-medium text-stone-700'}>
+              {capsuleText}
+            </span>
+            {durationLabel && (
+              <span className="shrink-0 font-mono text-[11px] tabular-nums text-stone-400">{durationLabel}</span>
+            )}
+            <ChevronDown className={`h-3.5 w-3.5 shrink-0 text-stone-400 transition-transform duration-160 ${open ? 'rotate-180' : ''} motion-reduce:transition-none`} />
+          </CollapsibleTrigger>
+          {canOpenPreview && (
+            <button
+              type="button"
+              onClick={() => onOpenWorkspace!('preview')}
+              className="rounded-full border border-stone-200/90 bg-white px-2.5 py-1 text-xs font-medium text-red-700 transition-colors hover:border-red-200 hover:bg-red-50/60"
+            >
+              查看预览
+            </button>
+          )}
+          {canOpenAudit && (
+            <button
+              type="button"
+              onClick={() => onOpenWorkspace!('audit')}
+              className="rounded-full border border-stone-200/90 bg-white px-2.5 py-1 text-xs font-medium text-red-700 transition-colors hover:border-red-200 hover:bg-red-50/60"
+            >
+              查看报告
+            </button>
+          )}
+          {active && onStreamStop && (
+            <Button variant="ghost" size="sm" className="h-7 rounded-full px-2.5 text-xs" onClick={onStreamStop}>
+              停止生成
+            </Button>
+          )}
+        </div>
         <ToolContent className="motion-reduce:animate-none">
-          <div className="border-t border-stone-100 px-3.5 pb-2" aria-live="polite">
+          <div className="mt-2 rounded-xl border border-stone-200/80 bg-white/95 px-3.5 py-1.5 shadow-2xs" aria-live="polite">
             {timeline ? (
               <TimelineSteps events={timeline} stopped={Boolean(report?.stop)} active={active} hasStreamingText={hasStreamingText} runStartedAt={runStartedAt} onOpenWorkspace={onOpenWorkspace} />
             ) : (
@@ -606,8 +744,8 @@ export default function AgentRunCard({ report, timeline, events, active, candida
           />
         </div>
       )}
-      {streamInterrupted && <div role="alert" className="m-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900"><p>流式连接已中断，已保留当前文本与工具片段。</p>{onStreamRetry && <Button variant="outline" size="sm" className="mt-2" onClick={onStreamRetry}>从最近检查点重试</Button>}</div>}
-      {report?.stop && <div className="p-3 pt-0"><EditorialFailureCard stop={report.stop} candidateRevision={candidateRevision} onAction={onStopAction} retryBlockedReason={retryBlockedReason} disabled={active} /></div>}
+      {streamInterrupted && <div role="alert" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900"><p>流式连接已中断，已保留当前文本与工具片段。</p>{onStreamRetry && <Button variant="outline" size="sm" className="mt-2" onClick={onStreamRetry}>从最近检查点重试</Button>}</div>}
+      {report?.stop && <div className="pt-1"><EditorialFailureCard stop={report.stop} candidateRevision={candidateRevision} onAction={onStopAction} retryBlockedReason={retryBlockedReason} disabled={active} /></div>}
     </section>
   );
 }

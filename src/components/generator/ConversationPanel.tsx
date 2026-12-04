@@ -16,6 +16,7 @@ import {
   type ParsedAttachment,
 } from '@/lib/fileAttachmentParser';
 import type { EditorialSession, ToolResult } from '@/lib/editorialTypes';
+import type { QueuedAgentMessage } from '@/lib/agentQueue';
 import type { RunReport, AnswerChoice, QuestionBatch, StopAction, AgentRunEvent } from '@/lib/editorialTypesV3';
 import AgentRunCard from '@/components/generator/AgentRunCard';
 import { QuestionBatchCard } from '@/components/generator/QuestionBatchCard';
@@ -65,6 +66,10 @@ interface Props {
   onStopAction: (action: StopAction) => void;
   onQuestionSubmit?: (payload: QuestionSubmitPayload) => void;
   onContinueWriting?: () => void;
+  queuedMessages?: QueuedAgentMessage[];
+  onSteer?: (text: string) => void;
+  onFollowUp?: (text: string) => void;
+  onRemoveQueued?: (id: string) => void;
 }
 
 function resolveAttachmentImageSrc(
@@ -263,7 +268,16 @@ function parseTimeMs(value: string | undefined): number {
 
 function extractStreamingText(loading: boolean, latest?: RunHistoryEntry): string {
   if (!loading || !latest) return '';
-  return (latest.timeline ?? latest.report?.timeline ?? [])
+  const timeline = latest.timeline ?? latest.report?.timeline ?? [];
+  let lastToolIdx = -1;
+  for (let i = timeline.length - 1; i >= 0; i--) {
+    if (timeline[i].type === 'tool.start' || timeline[i].type === 'tool.end') {
+      lastToolIdx = i;
+      break;
+    }
+  }
+  const sourceEvents = lastToolIdx >= 0 ? timeline.slice(lastToolIdx + 1) : timeline;
+  return sourceEvents
     .filter(event => event.type === 'text.delta')
     .map(event => (event.payload as { text?: string }).text ?? '')
     .join('');
@@ -347,9 +361,14 @@ function appendStreamingOrThinkingNode(
           <div className="mb-1.5 flex items-center gap-2 text-xs text-stone-500">
             <span className="font-medium">Agent</span>
           </div>
-          <MessageContent className="flex items-center gap-2 text-sm text-stone-500">
-            <AgentAnimatedIcon variant="header" active />
-            <span className="agent-text-shimmer">正在思考…</span>
+          <MessageContent className="pt-0.5">
+            <div className="agent-step-enter inline-flex items-center gap-2 rounded-full border border-stone-200/90 bg-white px-3 py-1.5 text-xs shadow-[0_1px_2px_rgb(28_25_23/4%)]">
+              <span className="relative flex size-2.5 shrink-0" aria-hidden="true">
+                <span className="agent-orb-pulse absolute inline-flex h-full w-full rounded-full bg-red-600" />
+                <span className="relative inline-flex size-2.5 rounded-full bg-red-600" />
+              </span>
+              <span className="agent-text-shimmer font-medium">正在思考…</span>
+            </div>
           </MessageContent>
         </Message>
       ),
@@ -627,6 +646,10 @@ function ConversationComposerFooter({
   onStop,
   onOpenWorkspace,
   sessionId,
+  queuedMessages,
+  onSteer,
+  onFollowUp,
+  onRemoveQueued,
 }: {
   session?: EditorialSession;
   inputValue: string;
@@ -637,6 +660,10 @@ function ConversationComposerFooter({
   onStop: () => void;
   onOpenWorkspace: (tab: WorkspaceTab) => void;
   sessionId?: string;
+  queuedMessages?: QueuedAgentMessage[];
+  onSteer?: (text: string) => void;
+  onFollowUp?: (text: string) => void;
+  onRemoveQueued?: (id: string) => void;
 }) {
   const [dragOver, setDragOver] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -651,12 +678,21 @@ function ConversationComposerFooter({
 
   const sendDisabled = isSendDisabled(loading, pipelineLoading, parsingAttachment, inputValue, pendingAttachments.length);
   const uploadDisabled = loading || pipelineLoading || parsingAttachment;
+  const canQueueInput = loading && !pipelineLoading && inputValue.trim().length > 0 && Boolean(onSteer || onFollowUp);
   const ringClass = dragOver
     ? '[&>[data-slot=input-group]]:border-red-500 [&>[data-slot=input-group]]:ring-2 [&>[data-slot=input-group]]:ring-red-200'
     : '[&>[data-slot=input-group]]:border-stone-300';
-  const placeholderText = isWebApp ? '输入写作需求，或上传/粘贴 Word 文档与截图' : undefined;
+  const placeholderText = loading
+    ? '运行中可输入纠偏指令，或点击「排队」追加下一步任务…'
+    : (isWebApp ? '输入写作需求，或上传/粘贴 Word 文档与截图' : undefined);
   const submitLabel = loading ? '停止生成' : '发送给 AI';
   const submitType = loading ? 'button' : 'submit';
+  const handleRunningKeyDown: React.KeyboardEventHandler<HTMLTextAreaElement> = event => {
+    if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && inputValue.trim() && onSteer) {
+      event.preventDefault();
+      onSteer(inputValue);
+    }
+  };
 
   return (
     <div
@@ -704,6 +740,31 @@ function ConversationComposerFooter({
           <span>查看预览</span>
         </button>
       )}
+      {Boolean(queuedMessages?.length) && (
+        <div className="mx-auto mb-2 flex max-w-[760px] flex-wrap items-center gap-1.5" aria-label="运行中指令队列">
+          {queuedMessages!.map(item => (
+            <span
+              key={item.id}
+              className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-stone-200 bg-white px-2.5 py-1 text-xs text-stone-700 shadow-2xs"
+            >
+              <span className={`rounded px-1 py-0.5 text-[10px] font-medium ${item.mode === 'steer' ? 'bg-red-50 text-red-700' : 'bg-stone-100 text-stone-600'}`}>
+                {item.mode === 'steer' ? '纠偏' : '排队'}
+              </span>
+              <span className="max-w-[220px] truncate">{item.text}</span>
+              {onRemoveQueued && (
+                <button
+                  type="button"
+                  aria-label={`移除队列指令 ${item.text}`}
+                  onClick={() => onRemoveQueued(item.id)}
+                  className="text-stone-400 hover:text-stone-700"
+                >
+                  <X className="size-3" />
+                </button>
+              )}
+            </span>
+          ))}
+        </div>
+      )}
       <PromptInput
         aria-label="写作输入区"
         onSubmit={handleComposerSubmit}
@@ -719,21 +780,46 @@ function ConversationComposerFooter({
               onChange={event => onInputChange(event.target.value)}
               onPaste={handleTextareaPaste}
               disabled={pipelineLoading}
-              className="min-h-[64px] max-h-[216px] w-full resize-y px-4 py-3 pr-28 text-base leading-6 [field-sizing:content]"
+              {...(loading && onSteer ? { onKeyDown: handleRunningKeyDown } : {})}
+              className={`min-h-[64px] max-h-[216px] w-full resize-y px-4 py-3 text-base leading-6 [field-sizing:content] ${canQueueInput ? 'pr-48' : 'pr-28'}`}
               rows={3}
             />
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              aria-label="上传文件或图片"
-              title="上传 Word (.docx)、文本或图片截图"
-              disabled={uploadDisabled}
-              onClick={() => fileInputRef.current?.click()}
-              className="absolute bottom-3 right-16 size-11 rounded-xl text-stone-500 hover:bg-stone-100 hover:text-stone-800 focus-visible:ring-2 focus-visible:ring-red-500"
-            >
-              <Paperclip className="size-4" />
-            </Button>
+            {canQueueInput && onSteer && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => onSteer(inputValue)}
+                className="absolute bottom-3.5 right-32 h-9 rounded-lg border-red-200 bg-red-50/70 px-2.5 text-xs text-red-700 hover:bg-red-100"
+              >
+                纠偏
+              </Button>
+            )}
+            {canQueueInput && onFollowUp && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => onFollowUp(inputValue)}
+                className="absolute bottom-3.5 right-16 h-9 rounded-lg px-2.5 text-xs text-stone-700"
+              >
+                排队
+              </Button>
+            )}
+            {!canQueueInput && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                aria-label="上传文件或图片"
+                title="上传 Word (.docx)、文本或图片截图"
+                disabled={uploadDisabled}
+                onClick={() => fileInputRef.current?.click()}
+                className="absolute bottom-3 right-16 size-11 rounded-xl text-stone-500 hover:bg-stone-100 hover:text-stone-800 focus-visible:ring-2 focus-visible:ring-red-500"
+              >
+                <Paperclip className="size-4" />
+              </Button>
+            )}
             <PromptInputSubmit
               aria-label={submitLabel}
               type={submitType}
@@ -768,6 +854,10 @@ export default function ConversationPanel({
   onOpenWorkspace,
   onStopAction,
   onQuestionSubmit,
+  queuedMessages,
+  onSteer,
+  onFollowUp,
+  onRemoveQueued,
 }: Props) {
   const suggestions = useTopicSuggestions();
   const submitQuestionBatch = (payload: {
@@ -838,6 +928,10 @@ export default function ConversationPanel({
         onSend={onSend}
         onStop={onStop}
         onOpenWorkspace={onOpenWorkspace}
+        queuedMessages={queuedMessages}
+        onSteer={onSteer}
+        onFollowUp={onFollowUp}
+        onRemoveQueued={onRemoveQueued}
       />
     </div>
   );

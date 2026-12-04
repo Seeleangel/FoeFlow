@@ -1,10 +1,11 @@
 import { applyEditorVerification } from './editorialControls';
-import { canHandoff } from './editorialController';
+import { canHandoff } from './editorialGates';
 import { parseContentBlocks, projectPublicArtifact } from './editorialDocument';
 import { resolveEditorDiagnostic } from './editorialFacts';
 import { makePublicDocument } from './editorialOutput';
+import { recordSessionSnapshot } from './editorialSnapshots';
 import { applyEditorTaskPatch } from './editorialTask';
-import { artifactContentHash, currentInputKey, hashText, sameInputKey, type ContentBlock, type EditorialSession, type LayoutStamp, type SessionImageItem } from './editorialTypes';
+import { artifactContentHash, currentInputKey, hashText, type ContentBlock, type EditorialSession, type LayoutStamp, type SessionImageItem } from './editorialTypes';
 import { createFreeLayoutStamp } from './freeLayout';
 import type { XiumiPresetKey } from './xiumiHtml';
 
@@ -162,61 +163,62 @@ function formatBlockMarkdown(block: ContentBlock, updated?: string): string {
 }
 
 export function updateCandidateTextInSession(s: EditorialSession, patch: CandidateTextPatch): EditorialSession {
-  if (!s.candidate) return s;
-  const nextTitle = patch.title?.trim() || s.candidate.title;
-  const oldBlocks = s.candidate.blocks;
+  const prevCandidate = s.candidate;
+  if (!prevCandidate) return s;
+  let next = !s.snapshots?.length ? recordSessionSnapshot(s, 'manual_edit', '编辑前版本') : s;
+  const candidate = next.candidate ?? prevCandidate;
+  const nextTitle = patch.title?.trim() || candidate.title;
+  const oldBlocks = candidate.blocks;
   const nextBody = patch.blockUpdates && Object.keys(patch.blockUpdates).length > 0
     ? oldBlocks.map(block => formatBlockMarkdown(block, patch.blockUpdates?.[block.id])).join('\n\n')
-    : s.candidate.bodyMarkdown;
+    : candidate.bodyMarkdown;
   const nextBlocks = parseContentBlocks(nextBody);
-  const nextContentHash = artifactContentHash(nextTitle, nextBody, s.candidate.assets);
+  const nextContentHash = artifactContentHash(nextTitle, nextBody, candidate.assets);
   const idMap = new Map<string, string>();
   oldBlocks.forEach((b, idx) => {
     if (nextBlocks[idx]) idMap.set(b.id, nextBlocks[idx].id);
   });
-  s.candidate = {
-    ...s.candidate,
+  const contentChanged = nextContentHash !== candidate.contentHash;
+  const updatedCandidate = {
+    ...candidate,
     title: nextTitle,
     bodyMarkdown: nextBody,
     blocks: nextBlocks,
-    claimLinks: s.candidate.claimLinks
+    claimLinks: candidate.claimLinks
       .map(link => ({ ...link, blockId: idMap.get(link.blockId) ?? link.blockId }))
       .filter(link => nextBlocks.some(b => b.id === link.blockId)),
     contentHash: nextContentHash,
-    revision: s.candidate.revision + 1,
+    revision: candidate.revision + 1,
   };
-  if (s.layout?.html) {
-    const placements = extractCurrentPlacements(s.layout.html).map((p, idx) => {
+  next.candidate = updatedCandidate;
+  if (next.layout?.html) {
+    const placements = extractCurrentPlacements(next.layout.html).map((p, idx) => {
       const mappedAfter = p.afterBlockId === 'title' ? 'title' : (idMap.get(p.afterBlockId) ?? p.afterBlockId);
       const capUpdate = patch.captionUpdates?.find(u => u.figureIndex === idx);
       return { ...p, afterBlockId: mappedAfter, caption: capUpdate ? capUpdate.caption : p.caption };
     });
-    const parsedDom = new DOMParser().parseFromString(s.layout.html, 'text/html');
+    const parsedDom = new DOMParser().parseFromString(next.layout.html, 'text/html');
     for (const el of parsedDom.querySelectorAll('[data-editorial-block]')) {
       const oldId = el.getAttribute('data-editorial-block');
       if (oldId && idMap.has(oldId)) el.setAttribute('data-editorial-block', idMap.get(oldId)!);
     }
-    const doc = makePublicDocument(s).document ?? projectPublicArtifact(s.candidate);
+    const doc = makePublicDocument(next).document ?? projectPublicArtifact(updatedCandidate);
     if (doc) {
-      s.layout = createFreeLayoutStamp(parsedDom.body.innerHTML, doc, {
-        preset: detectHtmlPreset(s.layout.html),
+      next.layout = createFreeLayoutStamp(parsedDom.body.innerHTML, doc, {
+        preset: detectHtmlPreset(next.layout.html),
         includeImages: placements.length ? true : false,
         ...(placements.length ? { figurePlacements: placements } : {}),
       }).layout;
     }
   }
-  const nextKey = currentInputKey(s);
-  if (s.review && sameInputKey({ ...s.review.inputKey, contentHash: nextKey.contentHash }, nextKey)) {
-    s.review = { ...s.review, inputKey: nextKey };
+  if (contentChanged) {
+    delete next.review;
+    delete next.committed;
+    if (next.phase === 'confirmed' || next.phase === 'pending_confirmation') {
+      next.phase = 'writing';
+    }
   }
-  s.gate = canHandoff(s);
-  if (s.committed?.confirmation && s.layout) {
-    s.committed = {
-      artifact: s.candidate,
-      layout: s.layout,
-      confirmation: { ...s.committed.confirmation, inputKey: nextKey, htmlHash: s.layout.htmlHash },
-    };
-  }
-  s.revision++;
-  return s;
+  next.gate = canHandoff(next);
+  next.revision++;
+  return recordSessionSnapshot(next, 'manual_edit', '手动编辑');
 }

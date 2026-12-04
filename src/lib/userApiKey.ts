@@ -10,9 +10,7 @@ function storageKey(workspace?: string | null): string {
 export function loadUserApiKey(workspace?: string | null): string {
   if (typeof localStorage === 'undefined') return '';
   try {
-    const scoped = (localStorage.getItem(storageKey(workspace)) ?? '').trim();
-    if (scoped) return scoped;
-    return (localStorage.getItem(KEY_PREFIX) ?? '').trim();
+    return (localStorage.getItem(storageKey(workspace)) ?? '').trim();
   } catch {
     return '';
   }
@@ -23,29 +21,30 @@ export function saveUserApiKey(apiKey: string, workspace?: string | null): void 
   try {
     const trimmed = apiKey.trim();
     const key = storageKey(workspace);
-    if (trimmed) localStorage.setItem(key, trimmed);
-    else localStorage.removeItem(key);
+    if (trimmed) {
+      localStorage.setItem(key, trimmed);
+    } else {
+      localStorage.removeItem(key);
+      localStorage.removeItem(KEY_PREFIX);
+    }
   } catch {
     // ignore storage quota errors
   }
 }
 
-export async function fetchConfiguredApiKey(): Promise<string> {
+export async function fetchServerModelConfigured(): Promise<boolean> {
   try {
-    const local = loadUserApiKey();
-    if (local || typeof fetch === 'undefined') return local;
+    if (typeof fetch === 'undefined') return false;
     const ws = (currentWebWorkspace() ?? '').trim();
     const res = await fetch(`${import.meta.env.BASE_URL}model/config`, {
       method: 'GET',
       headers: ws ? { 'X-FoeFlow-Workspace': ws } : undefined,
       credentials: 'same-origin',
     });
-    if (!res.ok) return '';
-    const data = (await res.json()) as { apiKey?: string };
-    const serverKey = (data.apiKey ?? '').trim();
-    if (serverKey) saveUserApiKey(serverKey);
-    return serverKey;
+    if (!res.ok) return false;
+    const data = (await res.json()) as { configured?: boolean };
+    return Boolean(data.configured);
   } catch {
-    return '';
+    return false;
   }
 }

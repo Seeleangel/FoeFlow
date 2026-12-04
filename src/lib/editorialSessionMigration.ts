@@ -1,3 +1,4 @@
+// Legacy v2 eval/replay harness only — not imported by production.
 /**
  * Read-only v2 -> v3 session migration (design §8.4, acceptance A26).
  * Nothing here is wired into storage yet; callers opt in explicitly.

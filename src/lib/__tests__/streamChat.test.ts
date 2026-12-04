@@ -85,4 +85,104 @@ describe('streamChat SSE adapter', () => {
     expect('tool_choice' in body).toBe(false);
     expect(result.modelName).toBe('qwen-test');
   });
+
+  it('handles CRLF split across chunks, EOF without trailing blank line, and propagates backend error codes', async () => {
+    const fetchMock = vi.fn(async () => response([
+      'data: {"choices":[{"delta":{"content":"A"}}]}\r\n\r',
+      '\ndata: {"choices":[{"delta":{"content":"B"}}]}',
+    ]));
+    const res = await streamChat({ messages, tool_choice: 'auto', stream: true, fetchImpl: fetchMock as unknown as typeof fetch }, new AbortController().signal);
+    expect(res.interrupted).toBeUndefined();
+    expect(res.text).toBe('AB');
+
+    const errorFetch = vi.fn(async () => new Response(JSON.stringify({ error: 'model_not_configured' }), { status: 503 }));
+    const errRes = await streamChat({ messages, tool_choice: 'auto', stream: true, fetchImpl: errorFetch as unknown as typeof fetch }, new AbortController().signal);
+    expect(errRes.interrupted).toBe('network_error');
+    expect(errRes.errorCode).toBe('model_not_configured');
+    expect(errRes.httpStatus).toBe(503);
+  });
+
+  it('does not repair unregistered hallucinated tool calls and marks them invalid', async () => {
+    const repairToolCall = vi.fn();
+    const fetchMock = vi.fn(async () => response([
+      'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"hallucinated","function":{"name":"layout","arguments":"{\\"quoteDecor\\":\\"long string\\"}"}}]}}]}\n\n',
+      'data: [DONE]\n\n',
+    ]));
+    const res = await streamChat({ messages, tools, tool_choice: 'auto', stream: true, fetchImpl: fetchMock as unknown as typeof fetch, repairToolCall }, new AbortController().signal);
+    expect(repairToolCall).not.toHaveBeenCalled();
+    expect(res.toolCalls[0].status).toBe('invalid');
+    expect(res.interrupted).toBe('invalid_tool_arguments');
+  });
+
+  it('retries transient 503/network errors before first token with exponential backoff and emits retry event', async () => {
+    let attempts = 0;
+    const events: StreamEvent[] = [];
+    const records: ModelCallRecord[] = [];
+    const fetchMock = vi.fn(async () => {
+      attempts++;
+      if (attempts === 1) return new Response(JSON.stringify({ error: 'upstream_busy' }), { status: 503 });
+      if (attempts === 2) throw new Error('socket_reset');
+      return response(['data: {"choices":[{"delta":{"content":"恢复成功"}}]}\n\n', 'data: [DONE]\n\n']);
+    });
+    const res = await streamChat({
+      messages,
+      tool_choice: 'auto',
+      stream: true,
+      maxRetries: 2,
+      retryBaseDelayMs: 20,
+      fetchImpl: fetchMock as unknown as typeof fetch,
+      onEvent: batch => events.push(...batch),
+      onModelCall: record => records.push(record),
+    }, new AbortController().signal);
+    expect(attempts).toBe(3);
+    expect(res.interrupted).toBeUndefined();
+    expect(res.text).toBe('恢复成功');
+    expect(records[0]?.attempt).toBe(3);
+    expect(events.filter(e => e.type === 'retry')).toHaveLength(2);
+  });
+
+  it('executes contiguous read-only tools in parallel while running mutating tools sequentially', async () => {
+    const dualTools = [
+      { type: 'function' as const, function: { name: 'search', parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] } } },
+      { type: 'function' as const, function: { name: 'web_search', parameters: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] } } },
+      { type: 'function' as const, function: { name: 'write', parameters: { type: 'object', properties: { title: { type: 'string' } } } } },
+    ];
+    const chunks = [
+      'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c0","function":{"name":"search","arguments":"{\\"query\\":\\"大雪\\"}"}}]}}]}\n\n',
+      'data: {"choices":[{"delta":{"tool_calls":[{"index":1,"id":"c1","function":{"name":"web_search","arguments":"{\\"query\\":\\"大雪\\"}"}}]}}]}\n\n',
+      'data: {"choices":[{"delta":{"tool_calls":[{"index":2,"id":"c2","function":{"name":"write","arguments":"{\\"title\\":\\"初稿\\"}"}}]}}]}\n\n',
+      'data: [DONE]\n\n',
+    ];
+    const started: string[] = [];
+    let writeSawCompletedReads = false;
+    let searchCompleted = false;
+    let webSearchCompleted = false;
+    let concurrentReads = 0;
+    let maxConcurrentReads = 0;
+    const executeTool = vi.fn(async (call: { name: string }) => {
+      started.push(call.name);
+      if (call.name === 'search' || call.name === 'web_search') {
+        concurrentReads++;
+        maxConcurrentReads = Math.max(maxConcurrentReads, concurrentReads);
+        await new Promise(resolve => setTimeout(resolve, 15));
+        concurrentReads--;
+        if (call.name === 'search') searchCompleted = true;
+        if (call.name === 'web_search') webSearchCompleted = true;
+      } else {
+        writeSawCompletedReads = searchCompleted && webSearchCompleted;
+      }
+    });
+    await streamChat({
+      messages,
+      tools: dualTools,
+      tool_choice: 'auto',
+      stream: true,
+      fetchImpl: async () => response(chunks),
+      isReadOnlyTool: name => name === 'search' || name === 'web_search',
+      executeTool,
+    }, new AbortController().signal);
+    expect(maxConcurrentReads).toBe(2);
+    expect(writeSawCompletedReads).toBe(true);
+    expect(started).toEqual(['search', 'web_search', 'write']);
+  });
 });

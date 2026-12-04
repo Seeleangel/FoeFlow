@@ -29,10 +29,12 @@ test('sync preserves concurrent drafts, retries batches, applies tombstones, and
   assert.notEqual(second.copies[0].id, 'draft-shared');
   assert.equal(second.changes.find(item => item.id === 'draft-shared').rev, 2);
   assert.equal(second.changes.find(item => item.id === 'draft-shared').data.content_text, 'A version');
+  assert.equal(second.changes.find(item => item.id === second.copies[0].id).rev, 1);
   const crossDevice = await (await request('/foeflow/sync/push', { cookie: b, body: { batchId: 'batch-b-offline', deviceId: 'device-b', changes: [change('draft-shared', 'B offline', 2)] } })).json();
   assert.equal(crossDevice.copies.length, 1);
   assert.equal(crossDevice.changes.find(item => item.id === 'draft-shared').data.content_text, 'A version');
   assert.equal(crossDevice.changes.find(item => item.id === 'draft-shared').rev, 3);
+  assert.equal(crossDevice.changes.find(item => item.id === crossDevice.copies[0].id).rev, 1);
   const retry = await (await request('/foeflow/sync/push', { cookie: a, body: { batchId: 'batch-a-0001', deviceId: 'device-a', changes: [change('draft-shared', 'A version')] } })).json();
   assert.deepEqual(retry, first);
   const mismatched = await request('/foeflow/sync/push', { cookie: a, body: { batchId: 'batch-a-0001', changes: [change('draft-shared', 'different payload')] } });
@@ -56,4 +58,36 @@ test('sync preserves concurrent drafts, retries batches, applies tombstones, and
   assert.equal(badCol.status, 400);
   const syncedRuntime = await (await request('/foeflow/sync/pull?cursor=0', { cookie: b, method: 'GET' })).json();
   assert.equal(syncedRuntime.changes.find(item => item.table === 'settings' && item.id === 'agentRuntime').data.value, 'loop');
+});
+
+test('sync quota counts UTF-8 bytes rather than character length for multi-byte content', async (t) => {
+  const folder = mkdtempSync(join(tmpdir(), 'foeflow-sync-quota-'));
+  const server = createMailServer({ dbPath: join(folder, 'sync.sqlite'), key: randomBytes(32), origin: 'https://foeflow.test' });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => { await new Promise(resolve => server.close(resolve)); rmSync(folder, { recursive: true, force: true }); });
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const reg = await fetch(base + '/foeflow/mail/register', {
+    method: 'POST',
+    headers: { Origin: 'https://foeflow.test', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: 'quota-utf8', password: 'fixture-password-only' }),
+  });
+  const cookie = reg.headers.getSetCookie()[0].split(';')[0];
+  const push = (batchId, id, text) => fetch(base + '/foeflow/sync/push', {
+    method: 'POST',
+    headers: { Origin: 'https://foeflow.test', 'Content-Type': 'application/json', Cookie: cookie },
+    body: JSON.stringify({
+      batchId,
+      changes: [{ table: 'generated_drafts', id, baseRev: 0, data: { id, content_text: text, mode: 'generator-draft' }, deleted: false }],
+    }),
+  });
+  // Each row is ~6.6 MB in UTF-8 (2.2M 3-byte CJK chars), so 7 rows (~46.2 MB) fit in 50 MB
+  // while an 8th (~52.8 MB UTF-8 bytes, only ~17.6M chars) must trigger 413 storage_quota_exceeded.
+  const chunk = '中'.repeat(2_200_000);
+  for (let i = 0; i < 7; i++) {
+    const res = await push(`quota-batch-${i}`, `draft-utf8-${i}`, chunk);
+    assert.equal(res.status, 200);
+  }
+  const overQuota = await push('quota-batch-overflow', 'draft-utf8-overflow', chunk);
+  assert.equal(overQuota.status, 413);
+  assert.deepEqual(await overQuota.json(), { error: 'storage_quota_exceeded' });
 });

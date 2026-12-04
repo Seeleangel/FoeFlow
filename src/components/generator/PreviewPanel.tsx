@@ -4,7 +4,6 @@ import { isWebApp } from '@/lib/platform';
 import { safeArticleHtml } from '@/lib/safeArticleHtml';
 import type { AuditRecord } from '@/types';
 import { CheckCircle2, Copy, Download, FileText, Loader2, X } from 'lucide-react';
-import { AgentAnimatedIcon } from '@/components/ui/agent-animated-icon';
 import { Button } from '@/components/ui/button';
 import { MarkdownContent } from '@/components/ui/markdown-content';
 import { ScrollArea } from '@/components/ui/scroll-area';
@@ -35,6 +34,8 @@ interface PreviewPanelProps {
   onAddSessionImage?: (image: SessionImageItem) => void;
   onDeleteSessionImage?: (imageId: string) => void;
   onUpdateSessionImageCaption?: (imageId: string, caption: string) => void;
+  onUndoSnapshot?: () => void;
+  onRestoreSnapshot?: (snapshotId: string) => void;
   busy?: boolean;
 }
 
@@ -55,7 +56,7 @@ function applyEditableAttributes(root: HTMLElement, editable: boolean): void {
 
 export default function PreviewPanel({
   generatedHtml, generatedText, deliveryAudit, onRepairAudit, onWaiveAudit, editorial, editorialSession, canConfirm, outputLocked, onConfirmFinal, onClose, onCheck, confirming = false,
-  onCopyHtml, onSaveDraft, onExportWord, onUpdateCandidateText, busy = false,
+  onCopyHtml, onSaveDraft, onExportWord, onUpdateCandidateText, onUndoSnapshot, onRestoreSnapshot, busy = false,
 }: PreviewPanelProps) {
   const [wide, setWide] = useState(false);
   const [copiedHtml, setCopiedHtml] = useState(false);
@@ -157,7 +158,7 @@ export default function PreviewPanel({
       });
     }
   };
-  const activeCanvasTool = (() => {
+  const activeCanvasToolInfo = (() => {
     const timeline = editorialSession?.lastRun?.timeline;
     if (!busy || !timeline?.length || timeline.some(e => e.type === 'run.end')) return undefined;
     const endedIds = new Set(
@@ -169,12 +170,46 @@ export default function PreviewPanel({
     for (let i = timeline.length - 1; i >= 0; i--) {
       const event = timeline[i];
       if (event.type !== 'tool.start') continue;
-      const call = (event.payload as { call?: { id?: string; name?: string } }).call;
-      if (call && (!call.id || !endedIds.has(call.id)) && (call.name === 'layout' || call.name === 'write')) {
-        return call.name;
+      const payload = event.payload as { call?: { id?: string; name?: string }; startedAt?: number };
+      const call = payload.call;
+      if (call && (!call.id || !endedIds.has(call.id)) && (call.name === 'layout' || call.name === 'write' || call.name === 'edit_draft')) {
+        return { name: call.name, startedAt: payload.startedAt };
       }
     }
     return undefined;
+  })();
+  const activeCanvasTool = activeCanvasToolInfo?.name;
+  const [, setCanvasTick] = useState(0);
+  useEffect(() => {
+    if (!activeCanvasToolInfo?.startedAt || !Number.isFinite(activeCanvasToolInfo.startedAt)) return;
+    const timer = window.setInterval(() => setCanvasTick(v => (v + 1) % 10_000), 200);
+    return () => window.clearInterval(timer);
+  }, [activeCanvasToolInfo?.startedAt]);
+  const activeCanvasDuration = activeCanvasToolInfo?.startedAt && Number.isFinite(activeCanvasToolInfo.startedAt)
+    ? `${Math.max(0, (Date.now() - activeCanvasToolInfo.startedAt) / 1000).toFixed(1)}s`
+    : undefined;
+  const activeCanvasProgress = (() => {
+    if (!activeCanvasTool) return undefined;
+    const timeline = editorialSession?.lastRun?.timeline ?? [];
+    for (let i = timeline.length - 1; i >= 0; i--) {
+      const event = timeline[i];
+      if (event.type !== 'tool.progress') continue;
+      const payload = event.payload as { stage?: string; label?: string } | undefined;
+      if (payload?.stage === activeCanvasTool && payload.label) return payload.label;
+    }
+    return undefined;
+  })();
+  const snapshots = editorialSession?.snapshots ?? [];
+  const activeSnapshotId = (() => {
+    const cHash = editorialSession?.candidate?.contentHash;
+    const lHash = editorialSession?.layout?.htmlHash;
+    for (let i = snapshots.length - 1; i >= 0; i--) {
+      const snap = snapshots[i];
+      if (snap.candidate.contentHash === cHash && (snap.layout?.htmlHash ?? undefined) === (lHash ?? undefined)) {
+        return snap.id;
+      }
+    }
+    return snapshots[snapshots.length - 1]?.id ?? '';
   })();
   const highIssues = deliveryAudit?.resultJson.issues.filter(issue => issue.severity === 'high') ?? [];
   if (!generatedHtml && !generatedText && !editorialSession?.candidate) {
@@ -196,6 +231,36 @@ export default function PreviewPanel({
           {editorialSession?.lastRun?.stop && editorialSession.candidate && <span className="rounded-full border border-amber-300 bg-amber-50 px-2 py-0.5 text-xs font-normal text-amber-800">
             第 {editorialSession.lastRun.stop.preserved.candidateRevision ?? editorialSession.candidate.revision} 版 · 本次失败未修改
           </span>}
+          {snapshots.length > 1 && onRestoreSnapshot && (
+            <div className="flex items-center gap-1 font-normal">
+              {onUndoSnapshot && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  aria-label="撤销上一版"
+                  disabled={busy}
+                  onClick={onUndoSnapshot}
+                  className="h-7 px-2 text-xs text-stone-600 hover:text-stone-900"
+                >
+                  撤销
+                </Button>
+              )}
+              <select
+                aria-label="历史版本"
+                disabled={busy}
+                value={activeSnapshotId}
+                onChange={e => { if (e.target.value) onRestoreSnapshot(e.target.value); }}
+                className="h-7 max-w-[132px] rounded-md border border-stone-200 bg-stone-50 px-1.5 text-xs text-stone-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500"
+              >
+                {snapshots.map((snap, idx) => (
+                  <option key={snap.id} value={snap.id}>
+                    {`v${idx + 1} · ${snap.label}`}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
         </div>
         <div className="flex items-center gap-1 text-xs">
           <Button variant={!wide ? 'secondary' : 'ghost'} size="sm" aria-pressed={!wide} onClick={() => setWide(false)}>手机宽度</Button>
@@ -206,11 +271,23 @@ export default function PreviewPanel({
       <ScrollArea className="min-h-0 flex-1">
         <div className="space-y-4 p-4 sm:p-5">
           {activeCanvasTool && (
-            <div role="status" aria-live="polite" className="motion-panel-enter flex items-center gap-2.5 rounded-xl border border-red-200/80 bg-red-50/40 px-3.5 py-2.5 text-xs text-stone-700">
-              <AgentAnimatedIcon variant="header" active />
-              <span className="agent-text-shimmer font-medium">
-                {activeCanvasTool === 'layout' ? '正在重排秀米版式并校验白名单，完成后将自动刷新预览…' : '正在撰写并更新候选稿内容…'}
-              </span>
+            <div className="flex justify-center">
+              <div
+                role="status"
+                aria-live="polite"
+                className="agent-step-enter inline-flex max-w-full items-center gap-2 rounded-full border border-stone-200/90 bg-white px-3 py-1.5 text-xs shadow-[0_1px_2px_rgb(28_25_23/4%)]"
+              >
+                <span className="relative flex size-2.5 shrink-0" aria-hidden="true">
+                  <span className="agent-orb-pulse absolute inline-flex h-full w-full rounded-full bg-red-600" />
+                  <span className="relative inline-flex size-2.5 rounded-full bg-red-600" />
+                </span>
+                <span className="agent-text-shimmer truncate font-medium">
+                  {activeCanvasProgress ?? (activeCanvasTool === 'layout' ? '正在生成秀米创意排版…' : '正在撰写并更新候选稿…')}
+                </span>
+                {activeCanvasDuration && (
+                  <span className="shrink-0 font-mono text-[11px] tabular-nums text-stone-400">{activeCanvasDuration}</span>
+                )}
+              </div>
             </div>
           )}
           {editorialSession?.layout?.fallbackReason && <div role="status" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">

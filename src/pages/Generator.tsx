@@ -4,6 +4,8 @@ import { downloadBlob } from '@/lib/browserImage';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useAgentRun } from '@/hooks/useAgentRun';
 import { useEditorialSession } from '@/hooks/useEditorialSession';
+import { AgentMessageQueue, type QueuedAgentMessage } from '@/lib/agentQueue';
+import { restoreSessionSnapshot, undoLastSnapshot } from '@/lib/editorialSnapshots';
 import { deferGaps } from '@/lib/editorialState';
 import { currentInputKey, type EditorialHandoff, type EditorialOutcome, type EditorialSession, type SessionImageItem, type ToolResult } from '@/lib/editorialTypes';
 import { editorialPreviewFields, requireConfirmedOutput, exportPublicDocumentToDocx } from '@/lib/editorialOutput';
@@ -115,6 +117,20 @@ export default function Generator({ auditOnlyLaunch = false, activePage = true }
   const sessionControllersRef = useRef(new Map<string, AbortController>());
   const sessionWritersRef = useRef(new Map<string, ReturnType<typeof createSessionPersistence>>());
   const sessionSnapshotsRef = useRef(new Map<string, GeneratorSessionState>());
+  const sessionQueuesRef = useRef(new Map<string, AgentMessageQueue>());
+  const [queuedMessages, setQueuedMessages] = useState<QueuedAgentMessage[]>([]);
+  const getOrCreateQueue = (id: string) => {
+    const existing = sessionQueuesRef.current.get(id);
+    if (existing) return existing;
+    const queue = new AgentMessageQueue();
+    sessionQueuesRef.current.set(id, queue);
+    return queue;
+  };
+  useEffect(() => {
+    const queue = getOrCreateQueue(session);
+    setQueuedMessages(queue.snapshot());
+    return queue.subscribe(setQueuedMessages);
+  }, [session]);
   const runningSessionsRef = useRef(runningSessions);
   runningSessionsRef.current = runningSessions;
   const editorialState = useEditorialSession(session);
@@ -223,6 +239,7 @@ export default function Generator({ auditOnlyLaunch = false, activePage = true }
   const stopAllTasks = () => {
     cancelChatRun();
     sessionControllersRef.current.get(sessionRef.current)?.abort();
+    getOrCreateQueue(sessionRef.current).drainSteer();
     setRunningSessions(prev => ({ ...prev, [sessionRef.current]: false }));
     setLocalLoading(false);
   };
@@ -231,6 +248,7 @@ export default function Generator({ auditOnlyLaunch = false, activePage = true }
     if (confirmationInFlight.current || sessionChanging.current) return;
     sessionChanging.current = true;
     try {
+      cancelChatRun();
       const shouldDiscard = discardLocal === true || deletedSessionsRef.current.has(sessionRef.current);
       lastUserInputRef.current = '';
       pendingAuditAttachmentsRef.current = undefined;
@@ -277,6 +295,7 @@ export default function Generator({ auditOnlyLaunch = false, activePage = true }
     }
     sessionChanging.current = true;
     try {
+      cancelChatRun();
       setLocalLoading(false);
       if (!shouldDiscard) await flushSave().catch(console.error);
       if (explicitDiscard) sessionSnapshotsRef.current.delete(sessionId);
@@ -472,6 +491,10 @@ export default function Generator({ auditOnlyLaunch = false, activePage = true }
 
       if (!selectedTemplate) return;
 
+      const targetSession = sessionRef.current;
+      const initialMessages = chatMessages;
+      const initialSnapshot = snapshot;
+      const initialRunHistory = runHistory;
       const intentDecision = intentDecisionRef.current;
       intentDecisionRef.current = null;
       let auditOnly = intentDecision ? intentDecision === 'audit' : auditOnlyMode || editorialSession?.mode === 'audit_only';
@@ -483,7 +506,7 @@ export default function Generator({ auditOnlyLaunch = false, activePage = true }
         setLocalLoading(true);
         try {
           const detected = await classifyAuditOnlyIntent(text, chatRun.signal);
-          if (!chatRun.isCurrent()) return;
+          if (!chatRun.isCurrent() || sessionRef.current !== targetSession) return;
           if (detected) {
             pendingAuditAttachmentsRef.current = attachments;
             setPendingAuditText(text);
@@ -497,8 +520,9 @@ export default function Generator({ auditOnlyLaunch = false, activePage = true }
           if (chatRun.isCurrent()) setLocalLoading(false);
         }
       }
-      void track('content_submitted', { flow: auditOnly ? 'audit' : 'write', inputType: 'text', inputHash: contentHash(text), charCount: text.length, sessionId: session }).catch(console.error);
-      const latestMessage = chatMessages[chatMessages.length - 1];
+      if (sessionRef.current !== targetSession) return;
+      void track('content_submitted', { flow: auditOnly ? 'audit' : 'write', inputType: 'text', inputHash: contentHash(text), charCount: text.length, sessionId: targetSession }).catch(console.error);
+      const latestMessage = initialMessages[initialMessages.length - 1];
       const retrying = !chatInput.trim() && !attachments?.length && latestMessage?.role === 'user' && latestMessage.content === text;
       const chatAttachments: ChatMessageAttachment[] | undefined = attachments?.length
         ? attachments.map(a => ({ id: a.id, name: a.name, kind: a.kind, mimeType: a.mimeType, charCount: a.charCount }))
@@ -509,10 +533,9 @@ export default function Generator({ auditOnlyLaunch = false, activePage = true }
         timestamp: new Date(),
         ...(chatAttachments ? { attachments: chatAttachments } : {}),
       };
-      const newMessages = retrying ? chatMessages : [...chatMessages, newUserMessage];
+      const newMessages = retrying ? initialMessages : [...initialMessages, newUserMessage];
       setChatMessages(newMessages);
       setChatInput('');
-      const targetSession = sessionRef.current;
       const writer = getOrCreateWriter(targetSession);
       sessionControllersRef.current.get(targetSession)?.abort();
       const controller = new AbortController();
@@ -560,11 +583,11 @@ export default function Generator({ auditOnlyLaunch = false, activePage = true }
         };
         setRunHistory(current => [...current, initialRunEntry]);
         let bgState: GeneratorSessionState = {
-          ...snapshot,
+          ...initialSnapshot,
           messages: newMessages.map(m => ({ ...m, timestamp: m.timestamp.toISOString() })),
           chatInput: '',
           editorialSession: structuredClone(owner.session),
-          runHistory: [...runHistory, initialRunEntry],
+          runHistory: [...initialRunHistory, initialRunEntry],
         };
         sessionSnapshotsRef.current.set(targetSession, bgState);
         const loopHandlers = createLoopHandlers(
@@ -572,15 +595,24 @@ export default function Generator({ auditOnlyLaunch = false, activePage = true }
           owner.runId,
           () => bgState,
           nextBg => { bgState = nextBg; },
-          next => owner.checkpoint(next),
+          next => {
+            if (owner.checkpoint(next)) return true;
+            if (sessionRef.current === targetSession && next.sessionId === targetSession && next.revision > (editorialState.getCurrent()?.revision ?? -1)) {
+              editorialState.restore(next);
+              return true;
+            }
+            return false;
+          },
           isCurrent,
           isAlive,
         );
+        const queue = getOrCreateQueue(targetSession);
         const result = await runAgentLoop({
           session: owner.session, runId: owner.runId, workflow: 'authoring',
           template: { name: selectedTemplate.name, structureJson: selectedTemplate.structureJson },
-          chatHistory: chatMessages.slice(0, retrying ? -1 : undefined).slice(-8).map(m => ({ role: m.role, content: m.content })),
+          chatHistory: initialMessages.slice(0, retrying ? -1 : undefined).slice(-8).map(m => ({ role: m.role, content: m.content })),
           signal: controller.signal, isCurrent,
+          drainSteering: () => queue.drainSteer(),
           ...loopHandlers,
         });
         if (!isAlive()) return;
@@ -618,9 +650,12 @@ export default function Generator({ auditOnlyLaunch = false, activePage = true }
             delete next[targetSession];
             return next;
           });
-          owner.checkpoint(result.session);
+          if (!owner.checkpoint(result.session)) {
+            editorialState.restore(result.session);
+          }
           setRunHistory(current => current.map(run => run.runId === owner.runId ? { ...run, report: result.session.lastRun, candidateRevision: result.session.candidate?.revision } : run));
           applyEditorialResult(result, newMessages);
+          void writer.save(bgState).catch(console.error);
         } else {
           setCompletedSessions(prev => ({ ...prev, [targetSession]: true }));
           await writer.save(bgState).catch(console.error);
@@ -632,6 +667,12 @@ export default function Generator({ auditOnlyLaunch = false, activePage = true }
         if (sessionControllersRef.current.get(targetSession) === controller) {
           sessionControllersRef.current.delete(targetSession);
           setRunningSessions(prev => ({ ...prev, [targetSession]: false }));
+          if (!controller.signal.aborted && isCurrent()) {
+            const nextFollowUp = getOrCreateQueue(targetSession).shiftFollowUp();
+            if (nextFollowUp) {
+              window.setTimeout(() => { void handleChatSendRef.current(nextFollowUp); }, 0);
+            }
+          }
         }
       }
       return;
@@ -684,15 +725,24 @@ export default function Generator({ auditOnlyLaunch = false, activePage = true }
         owner.runId,
         () => bgState,
         nextBg => { bgState = nextBg; },
-        next => owner.checkpoint(next),
+        next => {
+          if (owner.checkpoint(next)) return true;
+          if (sessionRef.current === targetSession && next.sessionId === targetSession && next.revision > (editorialState.getCurrent()?.revision ?? -1)) {
+            editorialState.restore(next);
+            return true;
+          }
+          return false;
+        },
         isCurrent,
         isAlive,
       );
+      const retryQueue = getOrCreateQueue(targetSession);
       const result = await runAgentLoop({
         session: owner.session, runId: owner.runId, workflow: 'authoring',
         template: { name: selectedTemplate.name, structureJson: selectedTemplate.structureJson },
         chatHistory: chatMessagesRef.current.slice(-8).map(m => ({ role: m.role, content: m.content })),
         signal: controller.signal, isCurrent,
+        drainSteering: () => retryQueue.drainSteer(),
         ...retryHandlers,
         resumeFromStop: true,
       });
@@ -715,9 +765,12 @@ export default function Generator({ auditOnlyLaunch = false, activePage = true }
           delete next[targetSession];
           return next;
         });
-        owner.checkpoint(result.session);
+        if (!owner.checkpoint(result.session)) {
+          editorialState.restore(result.session);
+        }
         setRunHistory(current => current.map(run => run.runId === owner.runId ? { ...run, report: result.session.lastRun, candidateRevision: result.session.candidate?.revision } : run));
         applyEditorialResult(result, chatMessagesRef.current);
+        void writer.save(bgState).catch(console.error);
       } else {
         setCompletedSessions(prev => ({ ...prev, [targetSession]: true }));
         await writer.save(bgState).catch(console.error);
@@ -729,10 +782,18 @@ export default function Generator({ auditOnlyLaunch = false, activePage = true }
       if (sessionControllersRef.current.get(targetSession) === controller) {
         sessionControllersRef.current.delete(targetSession);
         setRunningSessions(prev => ({ ...prev, [targetSession]: false }));
+        if (!controller.signal.aborted && isCurrent()) {
+          const nextFollowUp = getOrCreateQueue(targetSession).shiftFollowUp();
+          if (nextFollowUp) {
+            window.setTimeout(() => { void handleChatSendRef.current(nextFollowUp); }, 0);
+          }
+        }
       }
       if (chatRun.isCurrent()) chatRun.finish();
     }
   };
+  const handleChatSendRef = useRef(handleChatSend);
+  handleChatSendRef.current = handleChatSend;
 
   useEffect(() => {
     if (!snapshot.messages.length && !snapshot.generatedText && !snapshot.editorialSession) return;
@@ -830,7 +891,7 @@ export default function Generator({ auditOnlyLaunch = false, activePage = true }
       );
       const result = await runAgentLoop({
         session: owner.session, runId: owner.runId, workflow: 'delivery', auditSeed,
-        ...(choice.waive ? { auditWaiver: { reason: '编辑明确选择人工豁免高危审核问题，并继续确认交付。' } } : {}),
+        ...(choice.waive ? { auditWaiver: { reason: '编辑明确选择人工豁免高危审核问题，并继续确认交付。', contentHash: owner.session.candidate?.contentHash } } : {}),
         template: { name: selectedTemplate.name, structureJson: selectedTemplate.structureJson },
         signal: chatRun.signal, isCurrent,
         ...deliveryHandlers,
@@ -944,6 +1005,25 @@ export default function Generator({ auditOnlyLaunch = false, activePage = true }
     editorChange(s => insertSessionImageAtBlock(s, image, afterBlockId, replaceFigureIndex));
   const handleRemoveFigure = (figureIndex: number) => editorChange(s => removeSessionFigure(s, figureIndex));
   const handleUpdateCandidateText = (patch: CandidateTextPatch) => editorChange(s => updateCandidateTextInSession(s, patch));
+  const handleUndoSnapshot = () => editorChange(s => undoLastSnapshot(s));
+  const handleRestoreSnapshot = (snapshotId: string) => editorChange(s => restoreSessionSnapshot(s, snapshotId));
+  const handleSteer = (text: string) => {
+    const clean = text.trim();
+    if (!clean) return;
+    getOrCreateQueue(sessionRef.current).enqueue('steer', clean);
+    setChatInput('');
+    showToast('已加入纠偏指令，将在当前步骤完成后注入', 'success');
+  };
+  const handleFollowUp = (text: string) => {
+    const clean = text.trim();
+    if (!clean) return;
+    getOrCreateQueue(sessionRef.current).enqueue('followUp', clean);
+    setChatInput('');
+    showToast('已加入排队，将在本轮完成后自动执行', 'success');
+  };
+  const handleRemoveQueued = (id: string) => {
+    getOrCreateQueue(sessionRef.current).remove(id);
+  };
 
   const focusChatInput = () => {
     const input = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="写作需求或现有稿件"]');
@@ -983,16 +1063,35 @@ export default function Generator({ auditOnlyLaunch = false, activePage = true }
     }
   };
 
-  const handleCopyHtml = () => {
+  const handleCopyHtml = async () => {
     if (outputLocked) return;
-    const html=editorialState.getCurrent() ? requireConfirmedOutput(editorialState.getCurrent()!).layout.html : safeArticleHtml(generatedHtml);
-    navigator.clipboard
-      .writeText(html)
-      .then(() => {
-        void track('html_copied', { contentHash: contentHash(html), sessionId: editorialState.getCurrent()?.sessionId ?? session }).catch(console.error);
-        showToast('HTML 已复制到剪贴板', 'success');
-      })
-      .catch(() => showToast('无法访问剪贴板，请检查浏览器权限', 'error'));
+    const html = editorialState.getCurrent() ? requireConfirmedOutput(editorialState.getCurrent()!).layout.html : safeArticleHtml(generatedHtml);
+    const plainText = editorialState.getCurrent()?.candidate?.bodyMarkdown || generatedText || html;
+    const trackAndToast = () => {
+      void track('html_copied', { contentHash: contentHash(html), sessionId: editorialState.getCurrent()?.sessionId ?? session }).catch(console.error);
+      showToast('已复制富文本与 HTML（可直接粘贴至公众号/秀米）', 'success');
+    };
+    try {
+      if (typeof ClipboardItem !== 'undefined' && typeof navigator.clipboard?.write === 'function') {
+        await navigator.clipboard.write([
+          new ClipboardItem({
+            'text/html': new Blob([html], { type: 'text/html' }),
+            'text/plain': new Blob([plainText], { type: 'text/plain' }),
+          }),
+        ]);
+        trackAndToast();
+        return;
+      }
+      await navigator.clipboard.writeText(html);
+      trackAndToast();
+    } catch {
+      try {
+        await navigator.clipboard.writeText(html);
+        trackAndToast();
+      } catch {
+        showToast('无法访问剪贴板，请检查浏览器权限', 'error');
+      }
+    }
   };
 
   const handleSaveDraft = async () => {
@@ -1112,6 +1211,10 @@ export default function Generator({ auditOnlyLaunch = false, activePage = true }
             onStopAction={handleStopAction}
             onQuestionSubmit={payload => { void handleChatSend(payload); }}
             onContinueWriting={continueWriting}
+            queuedMessages={queuedMessages}
+            onSteer={handleSteer}
+            onFollowUp={handleFollowUp}
+            onRemoveQueued={handleRemoveQueued}
           /></main>
           {showWorkspace && <aside className="motion-panel-enter [--panel-enter-x:12px] [--panel-enter-y:0px] hidden w-[clamp(400px,36vw,440px)] shrink-0 lg:block min-[1200px]:w-[clamp(440px,36vw,480px)] min-[1440px]:w-[clamp(480px,36vw,560px)]"><WorkspacePanel
             tab={workspaceTab}
@@ -1143,6 +1246,8 @@ export default function Generator({ auditOnlyLaunch = false, activePage = true }
             onAddSessionImage={handleAddSessionImage}
             onDeleteSessionImage={handleDeleteSessionImage}
             onUpdateSessionImageCaption={handleUpdateSessionImageCaption}
+            onUndoSnapshot={handleUndoSnapshot}
+            onRestoreSnapshot={handleRestoreSnapshot}
             onStopAction={handleStopAction}
             retryBlockedReason={retryBlockedReason}
           /></aside>}
@@ -1166,7 +1271,7 @@ export default function Generator({ auditOnlyLaunch = false, activePage = true }
             canConfirm={canConfirm} confirming={confirming} outputLocked={outputLocked} onConfirmFinal={confirmFinal} onRepairAudit={() => { void confirmFinal({ repair: true }); }} onWaiveAudit={() => { void confirmFinal({ waive: true }); }}
             onCopyHtml={handleCopyHtml} onSaveDraft={handleSaveDraft} onExportWord={handleExportWord} onFeedback={handleAuditFeedback}
             onWaiveSource={waiveSource} onVerify={verifyCriterion} onResolveDiagnostic={resolveDiagnostic}
-            onSelectOutput={selectedOutput => { editorChange(s => ({ ...s, selectedOutput, revision: s.revision + 1 })); setWorkspaceTab('preview'); }} onToggleImages={handleToggleImages} onUploadImage={handleUploadImage} onUpdateCandidateText={handleUpdateCandidateText} onInsertImageAtBlock={handleInsertImageAtBlock} onRemoveFigure={handleRemoveFigure} onAddSessionImage={handleAddSessionImage} onDeleteSessionImage={handleDeleteSessionImage} onUpdateSessionImageCaption={handleUpdateSessionImageCaption} onStopAction={handleStopAction} retryBlockedReason={retryBlockedReason}
+            onSelectOutput={selectedOutput => { editorChange(s => ({ ...s, selectedOutput, revision: s.revision + 1 })); setWorkspaceTab('preview'); }} onToggleImages={handleToggleImages} onUploadImage={handleUploadImage} onUpdateCandidateText={handleUpdateCandidateText} onInsertImageAtBlock={handleInsertImageAtBlock} onRemoveFigure={handleRemoveFigure} onAddSessionImage={handleAddSessionImage} onDeleteSessionImage={handleDeleteSessionImage} onUpdateSessionImageCaption={handleUpdateSessionImageCaption} onUndoSnapshot={handleUndoSnapshot} onRestoreSnapshot={handleRestoreSnapshot} onStopAction={handleStopAction} retryBlockedReason={retryBlockedReason}
           /></div>
         </SheetContent>
       </Sheet>

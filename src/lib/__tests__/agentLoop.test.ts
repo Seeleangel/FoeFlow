@@ -434,8 +434,10 @@ it('executes web_search tool once, injects research into context, and allows wri
   const text = '帮我调研一下小雪节气的校园习俗并直接写一篇推文排版';
   session.evidence.push({ id: 'm1', revision: 1, text, contentHash: hashText(text), kind: 'editor_message', provenance: { messageId: 'm1' }, context: { scenario: 'real' } });
   let turn = 0;
-  let turn2HasWebSearch = true;
+  let turn1ToolsJson = '';
+  let turn2ToolsJson = '';
   let turn2HasResearchContext = false;
+  let turn2HasNoRepeatHint = false;
   const outcome = await runAgentLoop({
     session,
     signal: signal(),
@@ -446,10 +448,14 @@ it('executes web_search tool once, injects research into context, and allows wri
         return result(`<article><h1>${doc.title}</h1>${doc.blocks.map((block: { id: string; text: string }) => `<p data-editorial-block="${block.id}">${block.text}</p>`).join('')}</article>`);
       }
       turn++;
-      if (turn === 1) return executeResult(request, result('', [call('web_search', { query: '小雪节气', focus: '校园习俗' })]));
+      if (turn === 1) {
+        turn1ToolsJson = JSON.stringify(request.tools ?? []);
+        return executeResult(request, result('', [call('web_search', { query: '小雪节气', focus: '校园习俗' })]));
+      }
       if (turn === 2) {
-        turn2HasWebSearch = !!request.tools?.some(t => t.function.name === 'web_search');
+        turn2ToolsJson = JSON.stringify(request.tools ?? []);
         turn2HasResearchContext = request.messages.some(m => m.role === 'user' && String(m.content).includes('已完成的主题背景调研资料'));
+        turn2HasNoRepeatHint = request.messages.some(m => m.role === 'user' && String(m.content).includes('无需再次调用 web_search'));
         return executeResult(request, result('', [call('write', { title: '校园小雪手记', bodyMarkdown: '小雪时节，校园图书馆与食堂暖意融融。' })]));
       }
       if (turn === 3) return executeResult(request, result('', [call('layout', { style: '雅红' })]));
@@ -457,20 +463,23 @@ it('executes web_search tool once, injects research into context, and allows wri
     },
   });
   expect(outcome.type).toBe('draft');
-  expect(turn2HasWebSearch).toBe(false);
+  expect(turn2ToolsJson).toBe(turn1ToolsJson);
   expect(turn2HasResearchContext).toBe(true);
+  expect(turn2HasNoRepeatHint).toBe(true);
   expect(outcome.session.evidence.some(e => e.provenance.documentId?.startsWith('web:') && e.text.includes('小雪节气'))).toBe(true);
   expect(makePublicDocument(outcome.session).document).toBeDefined();
   expect(outcome.session.candidate?.title).toBe('校园小雪手记');
   expect(outcome.session.layout).toBeDefined();
 });
 
-it('hides audit tool after candidate has already been audited in the same run', async () => {
+it('keeps static tool prefix after audit and instructs via tail reminder not to repeat audit', async () => {
   const session = candidateSession();
   const text = '请帮我审核这篇稿件';
   session.evidence.push({ id: 'm-audit-once', revision: 2, text, contentHash: hashText(text), kind: 'editor_message', provenance: { messageId: 'm-audit-once' }, context: { scenario: 'real' } });
   let turn = 0;
-  let turn2HasAudit = true;
+  let turn1ToolsJson = '';
+  let turn2ToolsJson = '';
+  let turn2HasNoRepeatAudit = false;
   const outcome = await runAgentLoop({
     session,
     signal: signal(),
@@ -479,12 +488,17 @@ it('hides audit tool after candidate has already been audited in the same run', 
       const system = String(request.messages[0].content);
       if (system.includes('教育类公众号推文审核专家')) return result('[]');
       turn++;
-      if (turn === 1) return executeResult(request, result('', [call('audit', {})]));
-      turn2HasAudit = !!request.tools?.some(t => t.function.name === 'audit');
+      if (turn === 1) {
+        turn1ToolsJson = JSON.stringify(request.tools ?? []);
+        return executeResult(request, result('', [call('audit', {})]));
+      }
+      turn2ToolsJson = JSON.stringify(request.tools ?? []);
+      turn2HasNoRepeatAudit = request.messages.some(m => m.role === 'user' && String(m.content).includes('请勿重复调用 audit 工具'));
       return result('审核已完成，未发现问题。');
     },
   });
-  expect(turn2HasAudit).toBe(false);
+  expect(turn2ToolsJson).toBe(turn1ToolsJson);
+  expect(turn2HasNoRepeatAudit).toBe(true);
   expect(outcome.assistantMessage).toContain('审核已完成');
 });
 
@@ -525,24 +539,38 @@ it('omits write on Turn 1 when blocking intake gaps are open and tailors questio
   }
 });
 
-it('omits search from tools after library has been searched once in the session', async () => {
+it('keeps static tool prefix after search and blocks duplicate search via run dedupe hook', async () => {
   const session = createEditorialSession('search-once');
   const text = '别问了直接写春季读书会';
   session.evidence.push({ id: 'm1', revision: 1, text, contentHash: hashText(text), kind: 'editor_message', provenance: { messageId: 'm1' }, context: { scenario: 'real' } });
   let turn = 0;
-  let turn2HasSearch = true;
+  let turn1ToolsJson = '';
+  let turn2ToolsJson = '';
+  let turn2HasDedupeReminder = false;
   const outcome = await runAgentLoop({
     session,
     signal: signal(),
     stream: async request => {
       turn++;
-      if (turn === 1) return executeResult(request, result('', [call('search', { query: '读书会' })]));
-      turn2HasSearch = !!request.tools?.some(t => t.function.name === 'search');
-      return executeResult(request, result('', [call('write', { title: '春季读书会', bodyMarkdown: '正文。' })]));
+      if (turn === 1) {
+        turn1ToolsJson = JSON.stringify(request.tools ?? []);
+        return executeResult(request, result('', [call('search', { query: '读书会' })]));
+      }
+      if (turn === 2) {
+        turn2ToolsJson = JSON.stringify(request.tools ?? []);
+        turn2HasDedupeReminder = request.messages.some(m => m.role === 'user' && String(m.content).includes('本轮已执行过：search'));
+        return executeResult(request, result('', [call('search', { query: '重复检索' }), call('write', { title: '春季读书会', bodyMarkdown: '正文。' })]));
+      }
+      return result('已写作完成。');
     },
   });
   expect(outcome.type).toBe('draft');
-  expect(turn2HasSearch).toBe(false);
+  expect(turn2ToolsJson).toBe(turn1ToolsJson);
+  expect(turn2HasDedupeReminder).toBe(true);
+  const blockedDuplicateSearch = outcome.session.lastRun?.timeline?.some(
+    e => e.type === 'tool.end' && (e.payload as { result?: { tool?: string; code?: string } }).result?.tool === 'search' && (e.payload as { result?: { code?: string } }).result?.code === 'search_already_executed',
+  );
+  expect(blockedDuplicateSearch).toBe(true);
 });
 
 it('normalizes non-conforming review JSON (notes strings, extra humanChecks, synonym category) without throwing invalid_schema', async () => {
@@ -603,21 +631,20 @@ it('preserves Xiumi layout preset and figures when write updates candidate', asy
   expect(outcome.session.layout?.html).toContain('请登录平台报名。');
 });
 
-it('completes delivery submit cleanly when review notes overlap body text or permittedOmissions exist', async () => {
-  const session = candidateSession();
-  session.task.requirements = [{
+it('blocks delivery submit when review reports blocking findings, and completes cleanly with prefixed notes when review passes with permittedOmissions', async () => {
+  const blockedSession = candidateSession();
+  blockedSession.task.requirements = [{
     id: 'intake:audience',
     selector: { scopeId: 'intake:audience', predicate: 'reader_and_scenario' },
     label: '目标读者与情感基调',
     reason: '明确读者',
-    refs: session.task.criteria[0].refs,
+    refs: blockedSession.task.criteria[0].refs,
     necessity: 'blocking',
     resolution: 'supply_fact',
     whyNeeded: '明确读者',
   }];
-  let generic = 0;
-  const outcome = await runAgentLoop({
-    session,
+  const blockedOutcome = await runAgentLoop({
+    session: blockedSession,
     signal: signal(),
     workflow: 'delivery',
     stream: async request => {
@@ -628,6 +655,32 @@ it('completes delivery submit cleanly when review notes overlap body text or per
           blocking: ['目标受众未在任务中登记'],
           notes: ['请登陆平台报名'],
           issues: [{ category: 'constraint', severity: 'blocking', detail: '需人工确认' }],
+          criterionChecks: [{ criterionId: 'body', status: 'pass', verifier: 'semantic', detail: 'ok' }],
+        }));
+      }
+      return executeResult(request, result('', [call('review', {})]));
+    },
+  });
+  expect(blockedOutcome.session.phase).not.toBe('pending_confirmation');
+  expect(blockedOutcome.session.review?.blocking).toEqual(['目标受众未在任务中登记']);
+  expect(blockedOutcome.session.review?.issues[0].severity).toBe('blocking');
+
+  const cleanSession = candidateSession();
+  cleanSession.task.requirements = blockedSession.task.requirements;
+  cleanSession.task.permittedOmissions = [{ requirementId: 'intake:audience', refs: cleanSession.task.criteria[0].refs }];
+  let generic = 0;
+  const outcome = await runAgentLoop({
+    session: cleanSession,
+    signal: signal(),
+    workflow: 'delivery',
+    stream: async request => {
+      const system = String(request.messages[0].content);
+      if (system.includes('教育类公众号推文审核专家')) return result('[]');
+      if (system.includes('独立审稿器')) {
+        return result(JSON.stringify({
+          blocking: [],
+          notes: ['请登陆平台报名'],
+          issues: [{ category: 'constraint', severity: 'advisory', detail: '可补充时间说明' }],
           criterionChecks: [{ criterionId: 'body', status: 'pass', verifier: 'semantic', detail: 'ok' }],
         }));
       }
@@ -1050,4 +1103,228 @@ it('maps write edits blockIndex 1-to-1 with candidate.blocks even when bodyMarkd
   expect(outcome.session.candidate?.bodyMarkdown).toContain('- 参加文附楼线下面试');
   expect(outcome.session.candidate?.bodyMarkdown).not.toContain('等待录取通知');
   expect(outcome.session.candidate?.bodyMarkdown).toContain('文末结语段落。');
+});
+
+it('preserves mixed oldText and blockIndex edits in one write call and allows retrying failed audit parses', async () => {
+  const session = candidateSession();
+  const auditPrompt = '请修改并审核这份稿件';
+  session.evidence.push({ id: 'm-audit-req', revision: 2, text: auditPrompt, contentHash: hashText(auditPrompt), kind: 'editor_message', provenance: { messageId: 'm-audit-req' }, context: { scenario: 'real' } });
+  session.candidate = parseDraftArtifact(
+    JSON.stringify({
+      title: '活动通知',
+      bodyMarkdown: '第一段错误日期说明。\n\n第二段保留内容。\n\n第三段待改写内容。',
+    }),
+    { id: 'candidate', revision: 1 }
+  ).artifact;
+
+  let auditCalls = 0;
+  let generic = 0;
+  const outcome = await runAgentLoop({
+    session,
+    signal: signal(),
+    workflow: 'authoring',
+    stream: async request => {
+      const system = String(request.messages[0].content);
+      if (system.includes('教育类公众号推文审核专家')) {
+        auditCalls++;
+        return result(auditCalls === 1 ? 'not-json' : '[]');
+      }
+      generic++;
+      if (generic === 1) {
+        return executeResult(request, result('', [
+          call('write', {
+            edits: [
+              { oldText: '错误日期', newText: '正确日期' },
+              { blockIndex: 3, newText: '第三段已完成修订。' },
+            ],
+          }),
+        ]));
+      }
+      if (generic === 2) return executeResult(request, result('', [call('audit', {})]));
+      if (generic === 3) return executeResult(request, result('', [call('audit', {})]));
+      return result('修改并审核完成');
+    },
+  });
+  expect(outcome.session.candidate?.bodyMarkdown).toContain('第一段正确日期说明。');
+  expect(outcome.session.candidate?.bodyMarkdown).toContain('第三段已完成修订。');
+  expect(auditCalls).toBe(2);
+});
+
+it('keeps taskContractValid and never grants fiction permission when uploading material with existing supply_fact requirements', async () => {
+  const { taskContractValid } = await import('../editorialContract');
+  const { FICTION_DECISION_NOTE } = await import('../editorialRequirementsGate');
+  const session = bareSession();
+  session.task.requirements = [{
+    id: 'intake:facts',
+    selector: { scopeId: 'intake:facts', predicate: 'event_facts' },
+    label: '事实素材',
+    reason: '需要事实',
+    refs: session.task.criteria[0].refs,
+    necessity: 'blocking',
+    resolution: 'supply_fact',
+    whyNeeded: '事实',
+  }];
+  session.evidence.push({
+    id: 'upload-doc-1',
+    revision: 1,
+    text: '活动时间：2026年12月5日，地点：文附楼101。',
+    contentHash: hashText('活动时间：2026年12月5日，地点：文附楼101。'),
+    kind: 'import',
+    provenance: { documentId: 'upload:1', documentTitle: '方案.docx', complete: true },
+    context: { scenario: 'real' },
+  });
+  let capturedUserText = '';
+  const outcome = await runAgentLoop({
+    session,
+    signal: signal(),
+    stream: async request => {
+      capturedUserText = JSON.stringify(request.messages);
+      return executeResult(request, result('', [call('write', { title: '活动通知', bodyMarkdown: '活动于12月5日在文附楼101举行。' })]));
+    },
+  });
+  expect(taskContractValid(outcome.session)).toBe(true);
+  expect(outcome.session.gapDecisions?.some(d => d.note === FICTION_DECISION_NOTE)).toBeFalsy();
+  expect(capturedUserText).not.toContain('用户已允许虚构情节');
+  expect(outcome.session.candidate?.title).toBe('活动通知');
+});
+
+it('normalizes tool_call_id across assistant and tool messages when toolCall.id starts empty, and invalidates review/committed on manual edit', async () => {
+  const { updateCandidateTextInSession } = await import('../generatorDomPatch');
+  const session = candidateSession();
+  const seenTurns: StreamChatRequest['messages'][] = [];
+  let turn = 0;
+  await runAgentLoop({
+    session,
+    signal: signal(),
+    stream: async request => {
+      seenTurns.push(request.messages);
+      turn++;
+      if (turn === 1) {
+        const tc: StreamToolCall = { index: 0, id: '', name: 'search', arguments: '{"query":"读书会"}', parsedArguments: { query: '读书会' }, status: 'ready' };
+        request.onEvent?.([{ type: 'tool_calls', toolCalls: [tc] }]);
+        await request.executeTool?.(tc);
+        return result('', [tc]);
+      }
+      return result('检索完毕');
+    },
+  });
+  const assistantMsg = seenTurns[1].find(m => m.role === 'assistant');
+  const toolMsg = seenTurns[1].find(m => m.role === 'tool');
+  expect(assistantMsg?.tool_calls?.[0].id).toBeTruthy();
+  expect(toolMsg?.tool_call_id).toBe(assistantMsg?.tool_calls?.[0].id);
+
+  const reviewed = uiReady();
+  const edited = updateCandidateTextInSession(reviewed, { title: reviewed.candidate!.title, blockUpdates: { [reviewed.candidate!.blocks[0].id]: '手动改写后的新正文' } });
+  expect(edited.review).toBeUndefined();
+  expect(edited.committed).toBeUndefined();
+  expect(edited.phase).toBe('writing');
+});
+
+it('skips re-running layout during delivery when candidate already has a non-fallback layout, even if model hallucinates layout call', async () => {
+  const session = candidateSession();
+  const existingHtml = `<article data-layout="free-html"><h1>${session.candidate!.title}</h1><p data-editorial-block="${session.candidate!.blocks[0].id}">${session.candidate!.bodyMarkdown}</p></article>`;
+  session.layout = {
+    contentHash: session.candidate!.contentHash,
+    themeId: 'free-html',
+    themeVersion: 'v1',
+    html: existingHtml,
+    htmlHash: hashText(existingHtml),
+    repairCount: 0,
+  };
+  let layoutModelCalls = 0;
+  let turn1UserPrompt = '';
+  let generic = 0;
+  const outcome = await runAgentLoop({
+    session,
+    signal: signal(),
+    workflow: 'delivery',
+    stream: async request => {
+      const system = String(request.messages[0].content);
+      if (system.includes('教育类公众号推文审核专家')) return result('[]');
+      if (system.includes('独立审稿器')) return result(JSON.stringify({ blocking: [], notes: [] }));
+      if (system.includes('公众号 HTML 排版器')) { layoutModelCalls++; return result('<article>should not run</article>'); }
+      generic++;
+      if (generic === 1) {
+        turn1UserPrompt = String(request.messages.find(m => m.role === 'user')?.content ?? '');
+        expect(request.tools?.some(t => t.function.name === 'layout')).toBe(false);
+        return executeResult(request, result('', [call('review', {})]));
+      }
+      if (generic === 2) {
+        // Model hallucinates a layout call anyway
+        return executeResult(request, result('', [call('layout', { style: '重复排版' })]));
+      }
+      return result('确认完成');
+    },
+  });
+  expect(turn1UserPrompt).toContain('当前候选稿已完成排版，请勿重复调用 layout 工具');
+  expect(layoutModelCalls).toBe(0);
+  expect(outcome.type).toBe('draft');
+  expect(outcome.session.phase).toBe('pending_confirmation');
+  expect(outcome.session.layout?.html).toBe(existingHtml);
+  const layoutEnd = outcome.session.lastRun?.timeline?.find(
+    e => e.type === 'tool.end' && (e.payload as { result?: { tool?: string } }).result?.tool === 'layout'
+  );
+  expect((layoutEnd?.payload as { result?: { code?: string } })?.result?.code).toBe('layout_reused');
+});
+
+it('registers layout tool and permits re-layout in authoring mode when candidate already has an earlier layout', async () => {
+  const session = candidateSession();
+  const existingHtml = `<article data-layout="free-html"><h1>${session.candidate!.title}</h1><p data-editorial-block="${session.candidate!.blocks[0].id}">${session.candidate!.bodyMarkdown}</p></article>`;
+  session.layout = {
+    contentHash: session.candidate!.contentHash,
+    themeId: 'free-html',
+    themeVersion: 'v1',
+    html: existingHtml,
+    htmlHash: hashText(existingHtml),
+    repairCount: 0,
+  };
+  session.evidence.push({
+    id: 'm-relayout',
+    revision: 2,
+    text: '再重新生成一版 温馨风格的',
+    contentHash: hashText('再重新生成一版 温馨风格的'),
+    kind: 'editor_message',
+    provenance: { messageId: 'm-relayout' },
+    context: { scenario: 'real' },
+  });
+
+  expect(explicitLayoutRequest(session)).toBe(true);
+  expect(registeredToolNames(session, 'authoring', undefined, true)).toContain('layout');
+
+  let turn1UserPrompt = '';
+  let generic = 0;
+  const outcome = await runAgentLoop({
+    session,
+    signal: signal(),
+    workflow: 'authoring',
+    stream: async request => {
+      const system = String(request.messages[0].content);
+      if (system.includes('公众号 HTML 排版器')) {
+        return result(
+          JSON.stringify({
+            archetype: 'solar_poetic',
+            palette: { paperBg: '#fdf6eb', primary: '#8c3b1b', accent: '#d4882a' },
+          }),
+        );
+      }
+      generic++;
+      if (generic === 1) {
+        turn1UserPrompt = String(request.messages.find(m => m.role === 'user')?.content ?? '');
+        expect(request.tools?.some(t => t.function.name === 'layout')).toBe(true);
+        // Simulate model hallucinating a text-only response without calling layout -> nudge should trigger Turn 2
+        return result('这一版我换成暖意最足的家书风格，配色改为米杏底色。');
+      }
+      if (generic === 2) {
+        const lastMsg = String(request.messages[request.messages.length - 1]?.content ?? '');
+        expect(lastMsg).toContain('尚未实际调用 layout 工具');
+        return executeResult(request, result('', [call('layout', { archetype: 'solar_poetic', style: '温馨家书风格' })]));
+      }
+      return result('已为您切换为温馨家书风格排版，请查看右侧预览。');
+    },
+  });
+
+  expect(turn1UserPrompt).not.toContain('请勿重复调用 layout 工具');
+  expect(turn1UserPrompt).toContain('直接调用 layout 工具生成新版');
+  expect(outcome.type).toBe('draft');
+  expect(outcome.session.layout?.html).toContain('data-archetype="solar_poetic"');
 });

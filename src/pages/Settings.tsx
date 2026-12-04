@@ -10,7 +10,8 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Eye, EyeOff, Save } from 'lucide-react';
 import { loadSettings, saveSettings } from '@/lib/settingsStorage';
-import { fetchConfiguredApiKey, loadUserApiKey, saveUserApiKey } from '@/lib/userApiKey';
+import { DEFAULT_EDITORIAL_PROFILE_MD } from '@/lib/editorialProfile';
+import { fetchServerModelConfigured, loadUserApiKey, saveUserApiKey } from '@/lib/userApiKey';
 import { showToast } from '@/components/ui/toaster';
 import type { AppSettings } from '@/types';
 import { track } from '@/lib/analytics';
@@ -59,6 +60,7 @@ export default function Settings({ onOpenMailbox }: { onOpenMailbox?: () => void
   void onOpenMailbox;
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [userApiKey, setUserApiKey] = useState(() => loadUserApiKey());
+  const [serverKeyConfigured, setServerKeyConfigured] = useState<boolean | null>(null);
   const [showApiKey, setShowApiKey] = useState(false);
   const [loading, setLoading] = useState(true);
   const [saved, setSaved] = useState(false);
@@ -104,15 +106,8 @@ export default function Settings({ onOpenMailbox }: { onOpenMailbox?: () => void
 
   useEffect(() => {
     const existing = loadUserApiKey();
-    if (existing) {
-      setUserApiKey(existing);
-    } else {
-      void fetchConfiguredApiKey().then((configuredKey) => {
-        if (configuredKey) {
-          setUserApiKey((prev) => prev || configuredKey);
-        }
-      });
-    }
+    if (existing) setUserApiKey(existing);
+    void fetchServerModelConfigured().then(setServerKeyConfigured);
     loadSettings()
       .then((updated) => {
         setSettings(updated);
@@ -169,6 +164,9 @@ export default function Settings({ onOpenMailbox }: { onOpenMailbox?: () => void
         apiUrl: settings.apiUrl.trim(),
         apiKey: '',
         modelName: settings.modelName.trim(),
+        fastModelName: settings.fastModelName?.trim() ?? '',
+        layoutModelName: settings.layoutModelName?.trim() ?? '',
+        editorialProfileMd: settings.editorialProfileMd?.trim() ?? '',
       });
       setSaved(true);
       showToast('设置已保存', 'success');
@@ -269,9 +267,39 @@ export default function Settings({ onOpenMailbox }: { onOpenMailbox?: () => void
               </button>
             </div>
           </div>
+          <div className="space-y-2">
+            <Label htmlFor="fast-model-name">轻量阶段模型（可选）</Label>
+            <Input
+              id="fast-model-name"
+              name="fastModelName"
+              value={settings.fastModelName ?? ''}
+              onChange={(e) => setSettings({ ...settings, fastModelName: e.target.value })}
+              placeholder="留空则默认使用主模型（用于审核、交付检查）"
+              autoComplete="off"
+              autoCorrect="off"
+              autoCapitalize="none"
+              spellCheck={false}
+            />
+          </div>
+          <div className="space-y-2">
+            <Label htmlFor="layout-model-name">创意排版模型（可选）</Label>
+            <Input
+              id="layout-model-name"
+              name="layoutModelName"
+              value={settings.layoutModelName ?? ''}
+              onChange={(e) => setSettings({ ...settings, layoutModelName: e.target.value })}
+              placeholder="留空则默认使用主模型（用于创意 HTML 排版）"
+              autoComplete="off"
+              autoCorrect="off"
+              autoCapitalize="none"
+              spellCheck={false}
+            />
+          </div>
         </div>
         <p id="api-key-note" className="text-xs text-stone-500 mt-3 leading-relaxed">
           密钥仅保存在当前浏览器的个人工作区中，不会上传至云端同步库。
+          {serverKeyConfigured === true && !userApiKey.trim() && '（服务端已配置默认密钥，留空即可直接使用）'}
+          {serverKeyConfigured === false && !userApiKey.trim() && '（服务端未配置默认密钥，请填写个人 API Key）'}
         </p>
         <div className="flex flex-wrap items-center justify-between gap-3 pt-4 mt-4 border-t border-stone-100">
           <Button
@@ -292,6 +320,33 @@ export default function Settings({ onOpenMailbox }: { onOpenMailbox?: () => void
             {saved ? '已保存' : '保存设置'}
           </Button>
         </div>
+      </section>
+
+      {/* 公众号写作 Skill */}
+      <section className="bg-white border border-stone-200/90 rounded-xl p-6 mb-6">
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+          <div>
+            <h2 className="text-base font-semibold text-stone-900">公众号写作 Skill（Markdown）</h2>
+            <p className="text-xs text-stone-500 mt-1">
+              外置配置创作角色定位、口径规范与品牌词库；保存后即时注入创作 Agent 与文风萃取。
+            </p>
+          </div>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => setSettings({ ...settings, editorialProfileMd: '' })}
+          >
+            恢复默认
+          </Button>
+        </div>
+        <textarea
+          aria-label="公众号写作 Skill（Markdown）"
+          rows={9}
+          value={settings.editorialProfileMd || DEFAULT_EDITORIAL_PROFILE_MD}
+          onChange={(e) => setSettings({ ...settings, editorialProfileMd: e.target.value })}
+          className="w-full rounded-lg border border-stone-200 bg-stone-50/70 p-3 font-mono text-xs leading-5 text-stone-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500"
+        />
       </section>
 
       {/* 云端同步 */}

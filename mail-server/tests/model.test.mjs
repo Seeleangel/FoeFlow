@@ -24,7 +24,7 @@ test('model proxy requires session and fixed upstream, then enforces account rat
   assert.equal(calls[0].options.headers.Authorization, 'Bearer server-only-key');
   assert.equal((await post('/foeflow/model/not-an-upstream', { apiUrl: 'https://attacker.invalid' })).status, 404);
   assert.equal((await fetch(base + '/foeflow/model/chat/completions', { method: 'POST', headers: { Origin: 'https://foeflow.test', 'Content-Type': 'application/json' }, body: '{}' })).status, 401);
-  for (let index = 0; index < 19; index++) await post('/foeflow/model/chat/completions');
+  for (let index = 0; index < 39; index++) await post('/foeflow/model/chat/completions');
   const limited = await post('/foeflow/model/chat/completions');
   assert.equal(limited.status, 429);
   assert.deepEqual(await limited.json(), { error: 'slow_down' });
@@ -149,4 +149,129 @@ test('model proxy prefers X-FoeFlow-Api-Key over server key and falls back to se
   });
   assert.equal(withoutCustomKey.status, 200);
   assert.equal(authHeaders[1], 'Bearer default-server-key');
+
+  // Config endpoint must never expose the server key in plaintext
+  const configRes = await fetch(base + '/foeflow/model/config', {
+    method: 'GET',
+    headers: { Cookie: cookie },
+  });
+  assert.equal(configRes.status, 200);
+  const configText = await configRes.text();
+  assert.deepEqual(JSON.parse(configText), { configured: true });
+  assert.doesNotMatch(configText, /default-server-key/);
+
+  // Prefix routing isolation: /foeflow/sync/auth must not collide with /foeflow/mail/auth
+  const syncAuthRes = await fetch(base + '/foeflow/sync/auth', {
+    method: 'GET',
+    headers: { Cookie: cookie },
+  });
+  assert.equal(syncAuthRes.status, 404);
+});
+
+test('images/generations converts safe https URLs to b64_json, blocks SSRF targets, and handles parallel small requests', async (t) => {
+  const folder = mkdtempSync(join(tmpdir(), 'foeflow-model-img-'));
+  const fetchedUrls = [];
+  const sampleBytes = Buffer.from('fake-png-bytes-1234');
+  let mode = 'convert';
+  const server = createMailServer({
+    dbPath: join(folder, 'mail.sqlite'),
+    key: randomBytes(32),
+    origin: 'https://foeflow.test',
+    modelApiKey: 'server-only-key',
+    modelFetch: async (url, options) => {
+      fetchedUrls.push({ url: String(url), redirect: options?.redirect });
+      if (String(url).endsWith('/images/generations')) {
+        if (mode === 'convert') {
+          return new Response(JSON.stringify({
+            created: 1,
+            data: [
+              { url: 'https://cdn.example.com/generated.png' },
+              { b64_json: 'already-present' },
+            ],
+          }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+        }
+        if (mode === 'ssrf') {
+          return new Response(JSON.stringify({
+            created: 2,
+            data: [
+              { url: 'http://cdn.example.com/plain-http.png' },
+              { url: 'https://localhost/secret.png' },
+              { url: 'https://127.0.0.1/secret.png' },
+              { url: 'https://10.0.0.5/internal.png' },
+              { url: 'https://172.16.0.5/internal.png' },
+              { url: 'https://192.168.1.1/router.png' },
+              { url: 'https://169.254.169.254/latest/meta-data' },
+              { url: 'https://0.0.0.0/zero.png' },
+              { url: 'https://[::1]/loopback.png' },
+              { url: 'https://[fc00::1]/ula.png' },
+              { url: 'https://[fe80::1]/linklocal.png' },
+              { url: 'https://[::ffff:127.0.0.1]/v4mapped.png' },
+            ],
+          }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+        }
+        return new Response(JSON.stringify({
+          created: 3,
+          data: [{ url: 'https://cdn.example.com/broken.png' }],
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (String(url) === 'https://cdn.example.com/generated.png') {
+        return new Response(sampleBytes, { status: 200, headers: { 'Content-Type': 'image/png' } });
+      }
+      return new Response('boom', { status: 502 });
+    },
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(async () => { await new Promise(resolve => server.close(resolve)); rmSync(folder, { recursive: true, force: true }); });
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const register = await fetch(base + '/foeflow/mail/register', {
+    method: 'POST',
+    headers: { Origin: 'https://foeflow.test', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: 'img-user', password: 'fixture-password-only' }),
+  });
+  const cookie = register.headers.getSetCookie()[0].split(';')[0];
+  const postImage = (prompt = 'test') => fetch(base + '/foeflow/model/images/generations', {
+    method: 'POST',
+    headers: { Origin: 'https://foeflow.test', 'Content-Type': 'application/json', Cookie: cookie },
+    body: JSON.stringify({ prompt }),
+  });
+
+  // 1. Safe HTTPS URL converted to b64_json with redirect: 'error'
+  const convertedRes = await postImage();
+  assert.equal(convertedRes.status, 200);
+  assert.match(convertedRes.headers.get('content-type') || '', /application\/json/);
+  const convertedJson = await convertedRes.json();
+  assert.equal(convertedJson.data[0].b64_json, sampleBytes.toString('base64'));
+  assert.equal(convertedJson.data[1].b64_json, 'already-present');
+  assert.deepEqual(
+    fetchedUrls.find(entry => entry.url === 'https://cdn.example.com/generated.png'),
+    { url: 'https://cdn.example.com/generated.png', redirect: 'error' },
+  );
+
+  // 2. SSRF private/loopback/link-local/metadata/non-https URLs are never fetched and fall back cleanly
+  fetchedUrls.length = 0;
+  mode = 'ssrf';
+  const ssrfRes = await postImage();
+  assert.equal(ssrfRes.status, 200);
+  const ssrfJson = await ssrfRes.json();
+  assert.equal(fetchedUrls.length, 1);
+  assert.equal(fetchedUrls[0].url, 'https://chat.ecnu.edu.cn/open/api/v1/images/generations');
+  assert.equal(ssrfJson.data.length, 12);
+  for (const item of ssrfJson.data) {
+    assert.equal(item.b64_json, undefined);
+    assert.equal(typeof item.url, 'string');
+  }
+
+  // 3. Upstream image fetch failure falls back cleanly to original JSON
+  mode = 'fallback';
+  const fallbackRes = await postImage();
+  assert.equal(fallbackRes.status, 200);
+  assert.deepEqual(await fallbackRes.json(), {
+    created: 3,
+    data: [{ url: 'https://cdn.example.com/broken.png' }],
+  });
+
+  // 4. Parallel small images/generations prompts (> 3) do not hit largeBodiesInFlight 429
+  mode = 'convert';
+  const parallel = await Promise.all([postImage('p1'), postImage('p2'), postImage('p3'), postImage('p4'), postImage('p5')]);
+  for (const r of parallel) assert.equal(r.status, 200);
 });

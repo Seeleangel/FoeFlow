@@ -312,8 +312,8 @@ describe('conversation question notice and card submission record', () => {
     const { container } = render(<ConversationPanel {...props} onOpenWorkspace={onOpenWorkspace} messages={messages} runs={[{ runId: 'r1', events: [auditEvent], report: run('r1', 2000) }, { runId: 'r2', events: [layoutEvent], report: run('r2', 5000) }]} records={[]} />);
     expect([...container.querySelectorAll('[data-timeline-kind]')].map(node => node.getAttribute('data-timeline-kind'))).toEqual(['user', 'run', 'assistant', 'user', 'run', 'assistant']);
     const triggers = screen.getAllByRole('button', { name: /Agent · 已完成/ });
-    expect(triggers[0]).toHaveAttribute('aria-expanded', 'true');
-    expect(triggers[1]).toHaveAttribute('aria-expanded', 'true');
+    expect(triggers[0]).toHaveAttribute('aria-expanded', 'false');
+    expect(triggers[1]).toHaveAttribute('aria-expanded', 'false');
     fireEvent.click(screen.getByRole('button', { name: '查看报告' }));
     fireEvent.click(screen.getByRole('button', { name: '查看预览' }));
     expect(onOpenWorkspace).toHaveBeenNthCalledWith(1, 'audit');
@@ -477,6 +477,9 @@ describe('conversation question notice and card submission record', () => {
       { tool: 'read' as const, status: 'no_progress' as const, code: 'source_reused', changedIds: [], events: [], allowedNext: [], diagnostics: [] },
     ];
     render(<AgentRunCard events={readEvents} timeline={timeline} active={false} onStopAction={vi.fn()} />);
+    const trigger = screen.getByRole('button', { name: /Agent · 等待用户/ });
+    expect(trigger).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(trigger);
     expect(screen.getByText('已提取文档重点段落并生成溯源凭证')).toBeInTheDocument();
     expect(screen.getByText('已复用已读取的素材片段')).toBeInTheDocument();
     expect(screen.queryByText('已完成步骤处理')).not.toBeInTheDocument();
@@ -550,5 +553,29 @@ describe('conversation question notice and card submission record', () => {
     const deleteBtn = screen.getByRole('button', { name: '删除会话 已完成会话' });
     expect(deleteBtn.className).toContain('opacity-0');
     expect(screen.getByRole('button', { name: '删除会话 已读会话' }).className).toContain('opacity-0');
+  });
+
+  it('renders interleaved pre-tool narration inside AgentRunCard while streaming post-tool reply below the Option C capsule', () => {
+    const activeRun: RunHistoryEntry = {
+      runId: 'r-interleaved',
+      events: [],
+      report: { runId: 'r-interleaved', startedAt: new Date(2000).toISOString(), endedAt: '', outcome: 'needs_editor', modelCalls: [], agentDiagnostics: [] },
+      timeline: [
+        { seq: 1, type: 'text.delta', payload: { text: '我先检索往期大雪范文。' } },
+        { seq: 2, type: 'tool.start', payload: { call: { id: 'c-search', name: 'search', arguments: '{"query":"大雪"}' }, startedAt: 2100 } },
+        { seq: 3, type: 'tool.end', payload: { call: { id: 'c-search', name: 'search', arguments: '{"query":"大雪"}' }, result: { tool: 'search', status: 'progress', code: 'search_completed' }, endedAt: 2500 } },
+        { seq: 4, type: 'text.delta', payload: { text: '已找到两篇范文，正在为你整理正文。' } },
+      ],
+    };
+    render(
+      <ConversationPanel
+        {...props}
+        loading={true}
+        messages={[{ role: 'user', content: '写一篇大雪推文', timestamp: new Date(1000) }]}
+        runs={[activeRun]}
+      />,
+    );
+    expect(screen.getAllByText('我先检索往期大雪范文。')).toHaveLength(1);
+    expect(screen.getAllByText('已找到两篇范文，正在为你整理正文。')).toHaveLength(1);
   });
 });

@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { buildAuditPrompt, buildGenerationPrompt, callSchoolLLM } from '../../src/lib/apiClient';
+import { buildAuditPrompt, buildGenerationPrompt, callImageAPI, callSchoolLLM } from '../../src/lib/apiClient';
+import { saveUserApiKey } from '../../src/lib/userApiKey';
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -55,5 +56,25 @@ describe('callSchoolLLM metadata', () => {
     expect(result.content).toBe('[]');
     expect(result.usage).toBeNull();
     expect(result.latencyMs).toEqual(expect.any(Number));
+  });
+});
+
+describe('callImageAPI AbortSignal', () => {
+  afterEach(() => saveUserApiKey(''));
+
+  it('propagates AbortSignal to fetch and rejects promptly when aborted', async () => {
+    saveUserApiKey('test-only');
+    const fetchMock = vi.fn((_url: string, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const controller = new AbortController();
+    const pending = callImageAPI('test prompt', { prompt: 'test prompt', size: '1280x720' }, controller.signal);
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    controller.abort();
+
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    expect(fetchMock.mock.calls[0]?.[1]?.signal).toBeInstanceOf(AbortSignal);
   });
 });

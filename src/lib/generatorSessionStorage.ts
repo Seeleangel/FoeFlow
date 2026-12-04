@@ -118,14 +118,18 @@ function parsePreviousSessionState(paramsJson: string): GeneratorSessionState {
 export async function saveGeneratorSession(sessionId:string,state:GeneratorSessionState,expected?:PersistedSessionBase):Promise<PersistedSessionBase> {
  const db=await getDb(),row=stateToRow(sessionId,state);
  if(expected&&expected.sessionId!==sessionId)throw new Error('stale_persistence');
+ const runDurable = (query: string, values: unknown[]) =>
+   db.executeDurable
+     ? db.executeDurable(query, values, { requireModified: 1 })
+     : db.execute(query, values);
  if(expected?.paramsJson){
   const previous=parsePreviousSessionState(expected.paramsJson);const old=previous.editorialSession,next=state.editorialSession;
   if(next&&next.sessionId!==sessionId||old&&(!next||next.revision<old.revision||next.revision===old.revision&&stableJson(next)!==stableJson(old)))throw new Error('stale_persistence');
-  assertWritten(await db.execute('UPDATE generated_drafts SET template_id = ?, params_json = ?, content_html = ?, content_text = ?, created_at = ? WHERE id = ? AND mode = ? AND params_json = ?',[row.template_id,row.params_json,row.content_html,row.content_text,row.created_at,sessionId,'generator-session',expected.paramsJson]));
+  assertWritten(await runDurable('UPDATE generated_drafts SET template_id = ?, params_json = ?, content_html = ?, content_text = ?, created_at = ? WHERE id = ? AND mode = ? AND params_json = ?',[row.template_id,row.params_json,row.content_html,row.content_text,row.created_at,sessionId,'generator-session',expected.paramsJson]));
  }else{
   // Compatibility permits first insert without a token, never an existing-row overwrite.
   if(!expected){const rows=await db.select<GeneratorSessionRow[]>('SELECT * FROM generated_drafts WHERE id = ? AND mode = ?',[sessionId,'generator-session']);if(rows.length)throw new Error('stale_persistence');}
-  assertWritten(await db.execute('INSERT OR IGNORE INTO generated_drafts (id, template_id, mode, params_json, content_html, content_text, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',[row.id,row.template_id,row.mode,row.params_json,row.content_html,row.content_text,row.created_at]));
+  assertWritten(await runDurable('INSERT OR IGNORE INTO generated_drafts (id, template_id, mode, params_json, content_html, content_text, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',[row.id,row.template_id,row.mode,row.params_json,row.content_html,row.content_text,row.created_at]));
  }
  return {sessionId,paramsJson:row.params_json};
 }
@@ -136,7 +140,11 @@ export async function compareAndSaveEditorialSession(sessionId:string,state:Gene
  const previous=parsePreviousSessionState(expected.paramsJson);
  if(previous.editorialSession?.sessionId!==sessionId||previous.editorialSession.revision!==expectedRevision||stableJson(previous.editorialSession)!==stableJson(state.editorialSession))throw new Error('stale_persistence');
  const row=stateToRow(sessionId,{...state,editorialSession:next,editorial:{status:'confirmed',notes:state.editorial?.notes??[],sources:state.editorial?.sources??[]}}),db=await getDb();
- assertWritten(await db.execute('UPDATE generated_drafts SET params_json = ?, content_html = ?, content_text = ? WHERE id = ? AND mode = ? AND params_json = ?',[row.params_json,row.content_html,row.content_text,sessionId,'generator-session',expected.paramsJson]));
+ const runDurable = (query: string, values: unknown[]) =>
+   db.executeDurable
+     ? db.executeDurable(query, values, { requireModified: 1 })
+     : db.execute(query, values);
+ assertWritten(await runDurable('UPDATE generated_drafts SET params_json = ?, content_html = ?, content_text = ? WHERE id = ? AND mode = ? AND params_json = ?',[row.params_json,row.content_html,row.content_text,sessionId,'generator-session',expected.paramsJson]));
  return {sessionId,paramsJson:row.params_json};
 }
 
